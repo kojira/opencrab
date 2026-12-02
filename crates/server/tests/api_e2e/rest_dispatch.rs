@@ -45,8 +45,8 @@ fn insert_running_subtask(
 }
 
 /// #169: `POST /api/agents/{id}/messages` はツールを background subtask として dispatch する
-/// （メインを塞がない）。ツール結果は inline の `{"success":...}` ではなく
-/// `{"status":"spawned"}` になり、完了本文は親セッションログへ着地する（取得口 = セッションログ）。
+/// （メインを塞がない）。D-1151: main ターンはツールを実行せず work subtask へ渡し、
+/// 完了本文は親セッションログへ着地する（取得口 = セッションログ）。
 #[tokio::test]
 async fn test_rest_message_dispatches_tool_as_background_subtask() {
     let (app, db, mock, state) = create_test_app_with_state();
@@ -74,11 +74,13 @@ async fn test_rest_message_dispatches_tool_as_background_subtask() {
     let session_id = resp["session_id"].as_str().unwrap().to_string();
     assert_eq!(session_id, format!("agent-msg-{agent_id}-u1"));
 
-    // dispatch された（tool_result が spawned）。inline 実行なら status フィールドは無い。
+    // D-1151: the main turn handed its tool work to a work subtask (one `subtask_spawned` row,
+    // no tool row of its own).
     let logs = session_logs(&db, &session_id);
     assert!(
         logs.iter()
-            .any(|l| l.log_type == "tool_result" && l.content.contains("\"status\":\"spawned\"")),
+            .any(|l| l.log_type == "system" && l.content.contains("\"subtask_spawned\""))
+            && !logs.iter().any(|l| l.log_type == "tool_result"),
         "REST でツールが background subtask へ dispatch されていない: {:?}",
         logs.iter()
             .map(|l| (l.log_type.clone(), l.content.clone()))
@@ -355,7 +357,14 @@ async fn test_rest_cancel_subtask_reaches_shared_registry() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // 停止が到達した: registry から除去され、タスクが abort されている。
+    // 停止が到達した: registry から除去され、タスクが abort されている。D-1151: the
+    // `cancel_subtask` call runs in the turn's work subtask, after the POST returns.
+    for _ in 0..250 {
+        if !registry.contains_key("st-rest-1") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert!(
         !registry.contains_key("st-rest-1"),
         "cancel_subtask が共有 registry に到達していない（not found）"

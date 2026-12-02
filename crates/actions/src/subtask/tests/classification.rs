@@ -98,31 +98,6 @@
         }
     }
 
-    /// [P1 回帰] MCP ツール（`mcp__*`）は既定 inline。運用者が繋いだ任意ツールの性質
-    /// （配送系か / 同ターン結果依存か）は静的に分類できないため安全側に倒す。
-    #[tokio::test]
-    async fn mcp_tools_are_not_dispatched_by_default() {
-        let conn = opencrab_db::init_memory().unwrap();
-        let db = opencrab_db::Db::from_connection(conn);
-        let registry: SubtaskRegistry = Arc::new(DashMap::new());
-        let sink = Arc::new(RecordingSink::default());
-        let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: true });
-        let dispatcher = SubtaskToolDispatcher::new(
-            executor,
-            registry,
-            db,
-            sink,
-            "agent-a",
-            "web-agent-a-conv1",
-        );
-
-        assert!(!dispatcher.should_dispatch("mcp__slack__post_message"));
-        assert!(!dispatcher.should_dispatch("mcp__anything__at_all"));
-        // 非 MCP の dispatch 可ツールは従来どおり dispatch される。
-        assert!(dispatcher.should_dispatch("execute_shell"));
-        assert!(dispatcher.should_dispatch("ws_write"));
-    }
-
     /// core 分類集合の内部整合性（#152）。
     ///
     /// gateway / MCP のツールは分類の権威が各定義の `class.dispatch` 属性へ移った（PR-2B）
@@ -231,58 +206,42 @@
         assert!(!inline.contains("nostr_generate_key"));
     }
 
-    /// [回帰] caller の権限で実行前に拒否されるツールは背景化しない（inline で同ターンに拒否を返す）。
-    ///
-    /// 背景化すると同ターンには `spawned` しか返らず、拒否が subtask 完了として次ターンに
-    /// 届く。権限のない caller（例: 未信頼の他エージェント）が owner 専用の `execute_shell` を
-    /// 呼ぶたびに「取り出してる」→拒否→再試行のループになっていた。
-    #[test]
-    fn caller_rejected_tools_are_not_dispatched() {
+    /// D-1151: a caller-rejected tool is not special-cased: it goes to the work subtask like any
+    /// other tool and is refused there (same caller), so the LLM sees the refusal in the work.
+    #[tokio::test]
+    async fn caller_rejected_tool_is_refused_inside_the_work_subtask() {
         use crate::bridge::BridgedExecutor;
         use crate::dispatcher::ActionDispatcher;
         use crate::traits::{ActionContext, CallerIdentity};
 
-        let dispatcher_for = |caller: CallerIdentity| {
-            let conn = opencrab_db::init_memory().unwrap();
-            let db = opencrab_db::Db::from_connection(conn);
-            let dir = tempfile::TempDir::new().unwrap();
-            let ws = opencrab_core::workspace::Workspace::from_root(dir.path()).unwrap();
-            let ctx = ActionContext {
-                caller,
-                agent_id: "agent-x".to_string(),
-                agent_name: "X".to_string(),
-                session_id: Some("discord-agent-x-1-2".to_string()),
-                db: db.clone(),
-                workspace: Arc::new(ws),
-                last_metrics_id: Arc::new(Mutex::new(None)),
-                current_purpose: Arc::new(Mutex::new("conversation".to_string())),
-                runtime_info: Arc::new(Mutex::new(crate::RuntimeInfo {
-                    default_model: "mock:test".to_string(),
-                    active_model: None,
-                    available_providers: vec![],
-                    gateway: "discord".to_string(),
-                })),
-            };
-            let executor: Arc<dyn ActionExecutor> = Arc::new(SharedExecutor(Arc::new(
-                BridgedExecutor::new(ActionDispatcher::new(), ctx),
-            )));
-            let registry: SubtaskRegistry = Arc::new(DashMap::new());
-            let sink = Arc::new(RecordingSink::default());
-            (
-                dir,
-                SubtaskToolDispatcher::new(executor, registry, db, sink, "agent-x", "p"),
-            )
+        let conn = opencrab_db::init_memory().unwrap();
+        let db = opencrab_db::Db::from_connection(conn);
+        let dir = tempfile::TempDir::new().unwrap();
+        let ws = opencrab_core::workspace::Workspace::from_root(dir.path()).unwrap();
+        let ctx = ActionContext {
+            caller: CallerIdentity::Agent,
+            agent_id: "agent-x".to_string(),
+            agent_name: "X".to_string(),
+            session_id: Some("p".to_string()),
+            db: db.clone(),
+            workspace: Arc::new(ws),
+            last_metrics_id: Arc::new(Mutex::new(None)),
+            current_purpose: Arc::new(Mutex::new("conversation".to_string())),
+            runtime_info: Arc::new(Mutex::new(crate::RuntimeInfo {
+                default_model: "mock:test".to_string(),
+                active_model: None,
+                available_providers: vec![],
+                gateway: "test".to_string(),
+            })),
         };
-
-        let (_d1, agent) = dispatcher_for(CallerIdentity::Agent);
-        assert!(
-            !agent.should_dispatch("execute_shell"),
-            "未信頼 caller の owner 専用ツールは inline（同ターンで拒否）"
-        );
-
-        let (_d2, owner) = dispatcher_for(CallerIdentity::Owner);
-        assert!(
-            owner.should_dispatch("execute_shell"),
-            "権限のある caller では従来どおり背景化する"
-        );
+        let executor: Arc<dyn ActionExecutor> =
+            Arc::new(BridgedExecutor::new(ActionDispatcher::new(), ctx));
+        let registry: SubtaskRegistry = Arc::new(DashMap::new());
+        let sink = Arc::new(RecordingSink::default());
+        let dispatcher =
+            test_dispatcher(executor, registry.clone(), db.clone(), sink, "agent-x", "p");
+        dispatch_one(&dispatcher, "ws_read", serde_json::json!({"path": "a"}), "tc-1");
+        wait_until_settled(&registry).await;
+        let body = completed_log_body(&db, "p");
+        assert!(body.contains("requires owner"), "{body}");
     }

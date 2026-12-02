@@ -72,7 +72,7 @@ fn system_prompt_explains_explicit_termination() {
         "発話後も既定継続する説明が無い:\n{prompt}"
     );
     assert!(
-        prompt.contains("the result arrives later and you are called again"),
+        prompt.contains("with its conclusion arrives and you are called again"),
         "background result の説明が失われた:\n{prompt}"
     );
 }

@@ -37,7 +37,7 @@
             order: order.clone(),
         });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -47,20 +47,12 @@
         );
 
         let calls = vec![
-            DispatchCall {
-                tool_name: "slow_tool".to_string(),
-                args: serde_json::json!({"path": "x"}),
-                tool_call_id: "tc-1".to_string(),
-            },
-            DispatchCall {
-                tool_name: "fast_tool".to_string(),
-                args: serde_json::json!({"cmd": "build"}),
-                tool_call_id: "tc-2".to_string(),
-            },
+            tool_call("slow_tool", "tc-1", serde_json::json!({"path": "x"})),
+            tool_call("fast_tool", "tc-2", serde_json::json!({"cmd": "build"})),
         ];
-        let outcome = dispatcher.dispatch_batch(&calls);
-        // バッチ全体で subtask は 1 本だけ。
-        assert_eq!(registry.len(), 1, "1 バッチ = 1 subtask");
+        let outcome = hand_off_calls(&dispatcher, calls);
+        // hand-off 全体で subtask は 1 本だけ。
+        assert_eq!(registry.len(), 1, "1 hand-off = 1 subtask");
         assert!(outcome.label.contains("slow_tool"));
         assert!(outcome.label.contains("fast_tool"));
 
@@ -113,20 +105,14 @@
         }
     }
 
-    fn call(tool: &str, id: &str) -> DispatchCall {
-        DispatchCall {
-            tool_name: tool.to_string(),
-            args: serde_json::json!({"x": 1}),
-            tool_call_id: id.to_string(),
-        }
+    fn call(tool: &str, id: &str) -> ToolCall {
+        tool_call(tool, id, serde_json::json!({"x": 1}))
     }
 
-    /// [P2 回帰] timeout でバッチが打ち切られたとき、**未実行 call も本文に現れる**。
-    ///
-    /// system prompt は「同じツールを再呼びするな（もう走っている）」と指示するので、
-    /// 痕跡が無いとエージェントは未実行を知る手段が無く依頼が無言で消える。
+    /// [P2 回帰 / D-1151] timeout で打ち切られた作業は「未完了」と分かる完了本文になり、
+    /// 記録の在り処（sub-session）を示す。
     #[tokio::test]
-    async fn timed_out_batch_records_skipped_calls() {
+    async fn timed_out_work_says_it_is_unfinished() {
         let conn = opencrab_db::init_memory().unwrap();
         let db = opencrab_db::Db::from_connection(conn);
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
@@ -137,7 +123,7 @@
             finished: Arc::new(Mutex::new(Vec::new())),
         });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -147,7 +133,7 @@
         )
         .with_timeout(std::time::Duration::from_millis(60));
 
-        dispatcher.dispatch_batch(&[
+        hand_off_calls(&dispatcher, vec![
             call("ok1", "tc-1"),
             call("hangs", "tc-2"),
             call("ok2", "tc-3"),
@@ -156,72 +142,17 @@
         wait_until_settled(&registry).await;
 
         let body = completed_log_body(&db, parent);
-        // 4 call すべてが本文に現れる（未実行の 2 つは skipped として）。
-        for id in ["tc-1", "tc-2", "tc-3", "tc-4"] {
-            assert!(body.contains(id), "{id} が完了本文に無い: {body}");
-        }
-        assert_eq!(
-            body.matches("skipped: batch timed out").count(),
-            2,
-            "未実行 call（ok2 / ok3）が skipped として記録されるべき: {body}"
-        );
+        // D-1151: the completion says the work is unfinished and where its record is.
+        assert!(body.contains("did not finish"), "{body}");
+        assert!(body.contains("subtask-"), "the sub-session is named: {body}");
         assert_eq!(sink.events.lock().unwrap()[0].exit_reason, "timeout");
-    }
-
-    /// [P2 回帰] 複数ツールバッチの完了本文は **構造として** 結果を埋め、
-    /// `tool_call_id` を含む（三重エスケープと順序依存の対応付けの解消）。
-    #[tokio::test]
-    async fn batch_body_embeds_results_as_json_with_tool_call_id() {
-        let conn = opencrab_db::init_memory().unwrap();
-        let db = opencrab_db::Db::from_connection(conn);
-        let registry: SubtaskRegistry = Arc::new(DashMap::new());
-        let sink = Arc::new(RecordingSink::default());
-        let parent = "web-agent-a-conv1";
-        let executor: Arc<dyn ActionExecutor> = Arc::new(HangingExecutor {
-            hang_on: "never".to_string(),
-            finished: Arc::new(Mutex::new(Vec::new())),
-        });
-
-        let dispatcher = SubtaskToolDispatcher::new(
-            executor,
-            registry.clone(),
-            db.clone(),
-            sink.clone(),
-            "agent-a",
-            parent,
-        );
-        // 同じツールを 2 回呼ぶ（順序でしか対応が取れなかったケース）。
-        dispatcher.dispatch_batch(&[call("ws_write", "tc-a"), call("ws_write", "tc-b")]);
-        wait_until_settled(&registry).await;
-
-        // 完了ログ本文（`{"type":"subtask_completed",...,"result":"<配列 JSON>"}`）を
-        // 2 段でパースし、結果が**文字列ではなく object** であることを確かめる。
-        let log: serde_json::Value =
-            serde_json::from_str(&completed_log_body(&db, parent)).expect("完了ログは JSON");
-        let arr: Vec<serde_json::Value> =
-            serde_json::from_str(log["result"].as_str().expect("result は配列 JSON 文字列"))
-                .expect("result は JSON 配列としてパースできる");
-        assert_eq!(arr.len(), 2);
-        for (i, id) in ["tc-a", "tc-b"].iter().enumerate() {
-            assert_eq!(arr[i]["tool"], "ws_write");
-            assert_eq!(
-                arr[i]["tool_call_id"], *id,
-                "tool_call_id が無いと同名ツールの対応が取れない: {arr:?}"
-            );
-            assert!(
-                arr[i]["result"].is_object(),
-                "結果は構造として埋める（文字列だと多重エスケープになる）: {}",
-                arr[i]["result"]
-            );
-            assert_eq!(arr[i]["result"]["success"], true);
-        }
     }
 
     /// #551: 個々のツール結果は per-tool 上限内でも、複数ツールの**結合本文**が上限を
     /// 超えると `tool_result` と同じく workspace へ退避し、DB 本文には notice（パス・行数・
     /// 読み方）だけを残す。エージェントは notice の指すファイルから全文を読み返せる。
     #[tokio::test]
-    async fn large_batch_result_is_offloaded_and_recoverable() {
+    async fn large_final_answer_is_offloaded_and_recoverable() {
         // 各ツールは per-tool 上限（TOOL_RESULT_TOKEN_LIMIT）内だが、2 本の結合で超える。
         struct BigExecutor;
         #[async_trait::async_trait]
@@ -248,7 +179,7 @@
         let dir = tempfile::TempDir::new().unwrap();
         let executor: Arc<dyn ActionExecutor> = Arc::new(BigExecutor);
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -258,7 +189,7 @@
         )
         .with_workspace_root(Some(dir.path().to_path_buf()));
 
-        dispatcher.dispatch_batch(&[call("ws_read", "tc-a"), call("ws_read", "tc-b")]);
+        hand_off_calls(&dispatcher, vec![call("ws_read", "tc-a"), call("ws_read", "tc-b")]);
         wait_until_settled(&registry).await;
 
         let body = completed_log_body(&db, parent);
@@ -304,10 +235,10 @@
         );
     }
 
-    /// [P2 回帰] cancel でバッチを止めたとき、**完走済み call の部分結果**が親ログに残る
-    /// （どこまで進んだかがラベルしか残らないのを防ぐ）。
+    /// D-1151: cancelling a running work subtask stops it: one `tool_cancelled` row in the main
+    /// session, no completion row, and the sink hears the cancel (not a completion).
     #[tokio::test]
-    async fn cancel_records_partial_results_of_completed_calls() {
+    async fn cancel_stops_a_running_work_subtask() {
         let conn = opencrab_db::init_memory().unwrap();
         let db = opencrab_db::Db::from_connection(conn);
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
@@ -318,8 +249,7 @@
             hang_on: "hangs".to_string(),
             finished: finished.clone(),
         });
-
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -327,20 +257,14 @@
             "agent-a",
             parent,
         );
-        let outcome = dispatcher.dispatch_batch(&[
-            call("ws_write", "tc-1"),
-            call("ws_write", "tc-2"),
-            call("hangs", "tc-3"),
-        ]);
-
-        // 先頭 2 call が完走してハングに入るまで待つ。
+        let outcome = hand_off_calls(&dispatcher, vec![call("ws_write", "tc-1"), call("hangs", "tc-2")]);
         for _ in 0..200 {
-            if finished.lock().unwrap().len() == 2 {
+            if finished.lock().unwrap().len() == 1 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert_eq!(finished.lock().unwrap().len(), 2);
+        assert!(registry.get(&outcome.subtask_id).unwrap().steerable);
 
         let cancelled = cancel_subtask(
             &registry,
@@ -351,29 +275,12 @@
             None,
         );
         assert_eq!(cancelled, CancelOutcome::Cancelled);
-
-        // 完了 sink は発火しない（停止したので返信しない）が、部分結果は残る。
         assert!(sink.events.lock().unwrap().is_empty());
+        assert_eq!(sink.cancelled.lock().unwrap().len(), 1);
+        assert_eq!(completed_log_count(&db, parent), 0);
         let conn = db.lock().unwrap();
-        let log = opencrab_db::queries::list_recent_session_logs(&conn, parent, 10)
-            .unwrap()
-            .into_iter()
-            .find(|l| l.log_type == "tool_cancelled")
-            .expect("tool_cancelled が親ログに残る");
-        assert!(
-            log.content.contains("2 completed tool call(s)"),
-            "完走済み call 数が残るべき: {}",
-            log.content
-        );
-        assert!(log.content.contains("tc-1") && log.content.contains("tc-2"));
-        assert!(
-            !log.content.contains("tc-3"),
-            "未完了 call は部分結果に含めない: {}",
-            log.content
-        );
-        let meta: serde_json::Value =
-            serde_json::from_str(log.metadata_json.as_deref().unwrap()).unwrap();
-        assert_eq!(meta["completed_calls"].as_array().unwrap().len(), 2);
+        let rows = opencrab_db::queries::list_recent_session_logs(&conn, parent, 10).unwrap();
+        assert_eq!(rows.iter().filter(|l| l.log_type == "tool_cancelled").count(), 1);
     }
 
     /// [P0 回帰] dispatch にもタイムアウトがあり、`exit_reason="timeout"` で
@@ -388,7 +295,7 @@
         // 完了しないツール。
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: true });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -432,7 +339,7 @@
         let parent = "web-agent-a-conv1";
         let executor: Arc<dyn ActionExecutor> = Arc::new(PanicExecutor);
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -477,7 +384,7 @@
         let parent = "web-agent-a-conv1";
         let executor: Arc<dyn ActionExecutor> = Arc::new(BigExecutor);
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -535,7 +442,7 @@
         let parent = "web-agent-a-conv1";
         let executor: Arc<dyn ActionExecutor> = Arc::new(KeyLikeExecutor);
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),

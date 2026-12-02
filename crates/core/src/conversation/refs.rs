@@ -20,6 +20,8 @@ pub struct ConversationRefs {
     calls: std::collections::HashMap<String, usize>,
     /// subtask_id → s 番号（セッション局所・初出順）。spawn 受理と完了本文の両方から採る。
     subtasks: std::collections::HashMap<String, usize>,
+    /// D-1151: subtask_id → the origin of the said its work is for (from `subtask_spawned`).
+    subtask_origins: std::collections::HashMap<String, String>,
 }
 
 impl ConversationRefs {
@@ -67,9 +69,13 @@ impl ConversationRefs {
                     }
                 }
                 "system" => {
-                    // 完了本文 `{"type":"subtask_completed","subtask_id":…}` からも採番。
+                    // 完了本文 `{"type":"subtask_completed","subtask_id":…}` と、起動
+                    // `{"type":"subtask_spawned",…}`（D-1151）から採番。
                     if let Some(sid) = subtask_id_of_system(log) {
                         refs.assign_subtask(&sid);
+                        if let Some(origin) = spawned_origin_of(log) {
+                            refs.subtask_origins.insert(sid, origin);
+                        }
                     }
                 }
                 _ => {}
@@ -159,6 +165,12 @@ impl ConversationRefs {
         }
     }
 
+    /// D-1151: the e number of the said a subtask's work is for, if known.
+    pub(super) fn subtask_event(&self, subtask_id: &str) -> Option<usize> {
+        let origin = self.subtask_origins.get(subtask_id)?;
+        self.events.get(origin).copied()
+    }
+
     pub(crate) fn event_of(&self, log: &opencrab_db::queries::SessionLogRow) -> Option<usize> {
         external_origin_of(log).and_then(|o| self.events.get(&o).copied())
     }
@@ -167,9 +179,10 @@ impl ConversationRefs {
         self.calls.get(id).copied()
     }
 
-    /// 短縮参照トークン（`uN` / `eN` / `cN`）を裏の実 ID へ逆引きする（§9A・DI 能力の引数解決）。
+    /// 短縮参照トークン（`uN` / `eN` / `cN` / `sN`）を裏の実 ID へ逆引きする（§9A・DI 能力の引数解決）。
     /// `uN`→話者 speaker_id（Nostr では pubkey）、`eN`→受信イベントの external_origin、
-    /// `cN`→tool_call id。汎用（platform 非依存）で、未知トークンや未割当番号は None。
+    /// `cN`→tool_call id、`sN`→subtask_id（D-1151）。汎用（platform 非依存）で、未知トークンや
+    /// 未割当番号は None。
     pub fn resolve_short_ref(&self, token: &str) -> Option<String> {
         let token = token.trim();
         let mut chars = token.chars();
@@ -179,6 +192,7 @@ impl ConversationRefs {
             'u' => &self.speakers,
             'e' => &self.events,
             'c' => &self.calls,
+            's' => &self.subtasks,
             _ => return None,
         };
         map.iter()
@@ -187,7 +201,7 @@ impl ConversationRefs {
     }
 
     /// subtask_id → s 番号（未知は None）。
-    pub(super) fn subtask_of(&self, id: &str) -> Option<usize> {
+    pub fn subtask_of(&self, id: &str) -> Option<usize> {
         self.subtasks.get(id).copied()
     }
 
@@ -222,10 +236,25 @@ pub(super) fn reply_target_of(log: &opencrab_db::queries::SessionLogRow) -> Opti
 /// 完了本文（system・type=subtask_completed）の subtask_id。
 fn subtask_id_of_system(log: &opencrab_db::queries::SessionLogRow) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&log.content).ok()?;
-    if v.get("type").and_then(|t| t.as_str()) != Some("subtask_completed") {
+    if !matches!(
+        v.get("type").and_then(|t| t.as_str()),
+        Some("subtask_completed" | "subtask_spawned")
+    ) {
         return None;
     }
     v.get("subtask_id")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// D-1151: the origin a `subtask_spawned` row names (the said the work is for).
+fn spawned_origin_of(log: &opencrab_db::queries::SessionLogRow) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&log.content).ok()?;
+    if v.get("type").and_then(|t| t.as_str()) != Some("subtask_spawned") {
+        return None;
+    }
+    v.get("origin")
         .and_then(|s| s.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string)

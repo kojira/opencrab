@@ -42,15 +42,11 @@ impl ActionExecutor for SuccessfulExecutor {
 struct UtteranceDispatcher;
 
 impl crate::ToolDispatcher for UtteranceDispatcher {
-    fn should_dispatch(&self, name: &str) -> bool {
-        name != "reply"
-    }
-
     fn is_utterance(&self, name: &str) -> bool {
         name == "reply"
     }
 
-    fn dispatch_batch(&self, _calls: &[crate::DispatchCall]) -> crate::DispatchOutcome {
+    fn hand_off(&self, _handoff: crate::WorkHandoff) -> crate::DispatchOutcome {
         crate::DispatchOutcome {
             subtask_id: "subtask".into(),
             label: "test".into(),

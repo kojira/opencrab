@@ -192,22 +192,18 @@ fn rewritten_fact_sentences_are_present() {
             "If you decide to continue the turn, omit `NO_REPLY`",
             "継続する場合は NO_REPLY を付けない",
         ),
-        // 3.2 Async（A18 事実化・team-lead 指定例）
+        // 3.2 Async（D-1151: tool work runs as one work subtask）
         (
-            "Calling the same tool again for the same request starts a second, independent run",
-            "A18 再呼び出しは 2 本目が走る（事実）",
+            "this turn hands the work to one background work subtask and ends",
+            "道具を使う作業は 1 本の work subtask へ渡り main ターンは終わる（事実）",
         ),
         (
-            "decide whether any independent useful work remains",
-            "spawned 後の継続可否は agent 自身が判断",
+            "the subtask itself does not speak",
+            "work subtask は発話しない（事実）",
         ),
         (
-            "respond with exactly `NO_REPLY` to end the current turn without speech",
-            "他に進める作業が無ければ NO_REPLY で無発話終了",
-        ),
-        (
-            "do not post a status, progress, or waiting message",
-            "spawned 待機中の無価値な発話を禁止",
+            "While `sN` is running, do not start the same work again",
+            "走行中に同じ作業を再開しない",
         ),
         // 発話だけではターンを終了しない。
         (
@@ -284,25 +280,23 @@ fn async_behavior_section_matches_design() {
     let prompt = prompt();
     let expected = r#"## Async Behavior
 
-Query tools (execute_shell and the like — anything you call to fetch a result) run
-asynchronously: the result arrives later and you are called again with it in the conversation
-history. Utterances (say / reply / reaction / repost) are fire-and-forget and return no result,
-but they do not end the turn unless you also write `NO_REPLY`.
+Utterances (say / reply / reaction / repost) are fire-and-forget and return no result, but they
+do not end the turn unless you also write `NO_REPLY`.
 
-Some tools return `{status:"spawned", subtask_id: ...}` immediately instead of a final result.
-The work is then running in the background, and its result arrives later in a separate turn as a
-`[subtask_completed: ...]` entry. Calling the same tool again for the same request starts a
-second, independent run, and the actual result appears only at the completion turn.
+Any other tool call (execute_shell, ws_read, memory search, and so on) is not run in this turn.
+As soon as you call one, this turn hands the work to one background work subtask and ends: the
+subtask continues this same conversation with the same caller, runs the tools, reads the results
+and keeps working until it reaches its conclusion. Say what you want to say before or together
+with that tool call; the subtask itself does not speak. The conversation shows it as `[sN 開始]`
+(the `eM` in `(eM の作業)` is the message the work is for). Meanwhile other messages get their
+own turns.
 
-After receiving a spawned result, decide whether any independent useful work remains that does
-not require its result. Continue that work if so. If none remains, do not post a status,
-progress, or waiting message; respond with exactly `NO_REPLY` to end the current turn without
-speech. The completion entry will start the next turn. Do not call the same tool again while it
-is running.
+While `sN` is running, do not start the same work again. You can send it more instructions with
+`steer_subtask(sN, ...)` or stop it with `cancel_subtask(sN)`.
 
-A `[subtask_completed: ...]` entry means a tool you called has finished and it is your turn
-again. Read that result, finish the original request, and then apply the Turn completion rules
-above."#;
+When it finishes, `[sN 完了]` with its conclusion arrives and you are called again. Read it,
+decide what to do for the message it was for (answer, tell someone, or nothing), and then apply
+the Turn completion rules above."#;
     let got = extract_section(&prompt, "## Async Behavior");
     assert_eq!(
             normalize_ws(&got),

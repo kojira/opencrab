@@ -33,7 +33,7 @@
         let sink = Arc::new(RecordingSink::default());
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: true });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -59,7 +59,7 @@
         let sink = Arc::new(RecordingSink::default());
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: true });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -103,7 +103,7 @@
 
         // process.rs の dispatcher 構築と同じ配線（RunRequest → dispatcher）。
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: false });
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -160,7 +160,7 @@
             .with_dispatch(Some(registry.clone()), sink.clone());
 
             let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: false });
-            let dispatcher = SubtaskToolDispatcher::new(
+            let dispatcher = test_dispatcher(
                 executor,
                 registry.clone(),
                 db.clone(),
@@ -213,7 +213,7 @@
         let db = opencrab_db::Db::from_connection(conn);
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: false });
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -241,9 +241,7 @@
         );
     }
 
-    /// #923 §2.7: describe_tools は既定の非 dispatch 集合に含まれる（inline 固定の種）。
-    /// `inline_tool_names` はこの集合を種にするので、ここに入れることで
-    /// `should_dispatch("describe_tools") == false` が保証される。現 tip では未登録で **赤**。
+    /// #923 §2.7: describe_tools は既定の inline 分類集合に含まれる（属性の整合検査の種）。
     #[test]
     fn describe_tools_is_in_default_non_dispatch_tools() {
         assert!(
@@ -346,7 +344,7 @@
 
         let sink = Arc::new(RecordingSink::default());
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -355,24 +353,9 @@
             parent,
         );
 
-        // dispatch 対象判定: server ツールは dispatch、制御系/配送系はしない。
-        assert!(dispatcher.should_dispatch("nostr_generate_key"));
-        assert!(!dispatcher.should_dispatch("spawn_subtask"));
-        // 実在する Discord 配送系（`discord_send` は現行 gateway に無い死名だった）。
-        assert!(!dispatcher.should_dispatch("discord_send_file"));
-        assert!(!dispatcher.should_dispatch("send_ui"));
-        // Nostr 配送系（#168）: background 化すると暗黙返信と二重投稿になる。
-        // （nostr_dm は #514 で撤去したのでここでは検証しない。）
-        assert!(!dispatcher.should_dispatch("nostr_reply"));
-        assert!(!dispatcher.should_dispatch("nostr_post"));
-        // #923 §2.7: describe_tools は inline（non-dispatch）必須。dispatch すると子 executor
-        // へ detach され、活性化したツール集合が親の list_tools に反映されない（実測・
-        // DIRECTION-LOG 508）。should_dispatch=false を観測境界で固定する。現 tip では
-        // describe_tools が非 dispatch 集合に無く should_dispatch=true なので **赤**。
-        assert!(
-            !dispatcher.should_dispatch("describe_tools"),
-            "describe_tools が dispatch 対象になっている（inline 固定でなければ活性化が親に届かない）"
-        );
+        // D-1151: no tool is classified for the main turn except utterances (none here).
+        assert!(!dispatcher.is_utterance("nostr_generate_key"));
+        assert!(!dispatcher.is_utterance("nostr_reply"));
 
         let outcome = dispatch_one(
             &dispatcher,
@@ -478,7 +461,7 @@
         let sink = Arc::new(RecordingSink::default());
         // 共有 registry（ループと gateway_actions が共有するものの代役）。
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -571,8 +554,18 @@
             seen: seen.clone(),
         });
 
+        let work_executor = executor.clone();
+        let runner: crate::WorkRunner = Arc::new(move |run: crate::WorkRun| {
+            let inner = work_executor.clone();
+            Box::pin(async move {
+                let executor: Arc<dyn ActionExecutor> =
+                    Arc::new(crate::WorkExecutor::new(inner, &run.sub_session_id, 3));
+                executor_runner(executor)(run).await
+            })
+        });
         let dispatcher = SubtaskToolDispatcher::new(
-            executor,
+            HashSet::new(),
+            runner,
             registry.clone(),
             db.clone(),
             sink.clone(),
@@ -581,18 +574,15 @@
         )
         .with_depth(2);
 
-        let outcome = dispatcher.dispatch_batch(&[
-            DispatchCall {
-                tool_name: "slow_tool".to_string(),
-                args: serde_json::json!({"path": "x"}),
-                tool_call_id: "tc-1".to_string(),
-            },
-            DispatchCall {
-                tool_name: "fast_tool".to_string(),
-                args: serde_json::json!({"cmd": "build"}),
-                tool_call_id: "tc-2".to_string(),
-            },
-        ]);
+        // The work runs through `WorkExecutor`, as in production: its tools carry the work
+        // subtask's run key (its sub-session, one level below the turn).
+        let outcome = hand_off_calls(
+            &dispatcher,
+            vec![
+                tool_call("slow_tool", "tc-1", serde_json::json!({"path": "x"})),
+                tool_call("fast_tool", "tc-2", serde_json::json!({"cmd": "build"})),
+            ],
+        );
         wait_until_settled(&registry).await;
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
 
@@ -652,7 +642,7 @@
         let sink: Arc<dyn SubtaskCompletionSink> = Arc::new(NoopCompletionSink);
         let executor: Arc<dyn ActionExecutor> = Arc::new(FakeExecutor { pending: false });
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),

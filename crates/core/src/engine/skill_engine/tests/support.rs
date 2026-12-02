@@ -154,38 +154,41 @@
         }
     }
 
-    /// 記録用の最小 `ToolDispatcher`。`should_dispatch` は control 集合以外を真にし、
-    /// `dispatch_batch` は inline 実行せずマーカーだけ返す（実処理は起こさない）。
+    /// 記録用の最小 `ToolDispatcher`（D-1151）。`hand_off` は何も実行せず、渡されたツール名を
+    /// 1 hand-off = 1 エントリ（カンマ連結）で記録する。
     struct RecordingDispatcher {
-        control: std::collections::HashSet<String>,
-        /// dispatch されたツール名（バッチごとに 1 エントリ = カンマ連結）。
+        /// hand-off されたツール名（hand-off ごとに 1 エントリ = カンマ連結）。
         dispatched: std::sync::Mutex<Vec<String>>,
-        /// `dispatch_batch` の呼び出し回数（= 生成された subtask の本数）。
+        /// 最後の hand-off（会話の続きと未実行のツール呼び出し）。
+        last: std::sync::Mutex<Option<crate::WorkHandoff>>,
+        /// `hand_off` の呼び出し回数（= 生成された work subtask の本数）。
         batches: std::sync::atomic::AtomicUsize,
     }
 
     impl RecordingDispatcher {
-        fn new(control: &[&str]) -> Self {
+        fn new(_unused: &[&str]) -> Self {
             Self {
-                control: control.iter().map(|s| s.to_string()).collect(),
                 dispatched: std::sync::Mutex::new(Vec::new()),
+                last: std::sync::Mutex::new(None),
                 batches: std::sync::atomic::AtomicUsize::new(0),
             }
         }
     }
 
     impl crate::ToolDispatcher for RecordingDispatcher {
-        fn should_dispatch(&self, tool_name: &str) -> bool {
-            !self.is_utterance(tool_name) && !self.control.contains(tool_name)
-        }
         fn is_utterance(&self, tool_name: &str) -> bool {
             matches!(tool_name, "reply" | "reaction")
         }
-        fn dispatch_batch(&self, calls: &[crate::DispatchCall]) -> crate::DispatchOutcome {
+        fn hand_off(&self, handoff: crate::WorkHandoff) -> crate::DispatchOutcome {
             self.batches
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let names: Vec<String> = calls.iter().map(|c| c.tool_name.clone()).collect();
+            let names: Vec<String> = handoff
+                .pending
+                .iter()
+                .map(|c| c.function.name.clone())
+                .collect();
             self.dispatched.lock().unwrap().push(names.join(","));
+            *self.last.lock().unwrap() = Some(handoff);
             crate::DispatchOutcome {
                 subtask_id: format!("sub-for-{}", names.join("+")),
                 label: names.join(", "),

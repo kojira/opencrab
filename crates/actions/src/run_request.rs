@@ -159,6 +159,10 @@ pub struct RunRequest {
     /// values; a gateway declares them because only it knows which account the binding is for.
     /// Empty (the default) keeps today's behaviour exactly. Set with [`RunRequest::with_run_env`].
     pub run_env: BTreeMap<String, String>,
+    /// D-1151: the origin of the said the work of this run is for. A said's turn uses its own
+    /// origin ([`Self::initial_read_origin`]); a completion turn passes the origin of the work it
+    /// completes. It is recorded on the `subtask_spawned` row of a work subtask this run starts.
+    pub work_origin: Option<String>,
 }
 
 /// D-1085 §12: the tools a provisional run may run before its promotion: memory reads and
@@ -229,6 +233,7 @@ impl RunRequest {
             promotion_gate: None,
             tool_event_sink: None,
             run_env: BTreeMap::new(),
+            work_origin: None,
         }
     }
 
@@ -242,6 +247,12 @@ impl RunRequest {
     /// D-1091: declare this run's per-binding environment (see [`RunRequest::run_env`]).
     pub fn with_run_env(mut self, run_env: BTreeMap<String, String>) -> Self {
         self.run_env = run_env;
+        self
+    }
+
+    /// D-1151: the origin of the said this run's work is for (see [`RunRequest::work_origin`]).
+    pub fn with_work_origin(mut self, origin: Option<String>) -> Self {
+        self.work_origin = origin;
         self
     }
 

@@ -119,15 +119,26 @@ pub trait ActionExecutor: Send + Sync {
 // Trait: ToolDispatcher (RFC #152 S3a — 非ブロック / 全ツール自動 subtask 化)
 // ---------------------------------------------------------------------------
 
-/// 1 バッチ（同一 assistant メッセージの `tool_calls`）をバックグラウンド subtask として
-/// 起動したときのマーカー。
+/// D-1151: the work a main turn hands to one background work subtask.
 ///
-/// エンジンはこれを `{status:"spawned", subtask_id, tool, label}` の tool_result へ
-/// 写して**同ターン**でエージェントへ返す。実処理は完了時に
-/// `SubtaskCompletionSink` 経由で親セッションへ再注入される（RFC §1.3）。
-///
-/// バッチが複数ツールを含む場合も **subtask は 1 本**であり（順序保証と resume 1 回化。
-/// `ToolDispatcher::dispatch_batch` 参照）、各 tool_call には同じ `subtask_id` が返る。
+/// `messages` is the turn's request view up to and including the assistant message that made
+/// the tool calls (with an acknowledgement already seated for each utterance call that ran in
+/// the main turn). `pending` are the non-utterance calls of that message, in order. The work
+/// subtask continues exactly from here: it runs `pending`, feeds the results back to the LLM and
+/// keeps looping until the LLM ends with its final answer.
+#[derive(Debug, Clone)]
+pub struct WorkHandoff {
+    pub messages: Vec<opencrab_llm_types::Message>,
+    pub pending: Vec<ToolCall>,
+    /// The turn's model (D-1135: one model for the whole work).
+    pub model: String,
+    /// Cache split points of the joined system message (D-1056), as the turn had them.
+    pub system_cache_segments: Option<Vec<usize>>,
+    /// The turn's in-turn ledger waters (high, low), if it had them.
+    pub conversation_waters: Option<(usize, usize)>,
+}
+
+/// The work subtask a hand-off started.
 #[derive(Debug, Clone)]
 pub struct DispatchOutcome {
     /// 起動した subtask の ID。
@@ -136,53 +147,22 @@ pub struct DispatchOutcome {
     pub label: String,
 }
 
-/// `dispatch_batch` に渡す 1 ツール呼び出し分の入力。
-#[derive(Debug, Clone)]
-pub struct DispatchCall {
-    /// ツール名。
-    pub tool_name: String,
-    /// ツール引数（パース済み JSON）。
-    pub args: Value,
-    /// LLM が付けた tool_call id（executor へそのまま渡す）。
-    pub tool_call_id: String,
-}
-
-/// エンジンのツール実行点で「auto-dispatch 対象ツールを background subtask 化」する
-/// ためのフック（gateway 非依存）。
+/// D-1151: the main turn never runs a tool itself. When a generation of a main turn contains
+/// any non-utterance tool call, the engine runs the utterance calls of that generation, then
+/// hands the rest of the turn to [`ToolDispatcher::hand_off`] and ends the turn.
 ///
-/// `SkillEngine` は `opencrab-actions` に依存できない（actions が core に依存する
-/// 逆向き）ため、フックの trait を core に置き、実装（executor / registry / sink を
-/// 保持する `SubtaskToolDispatcher`）は actions 側に置く。エンジンは
-/// `Arc<dyn ToolDispatcher>` を保持し、ツール呼び出しごとに問い合わせるだけ。
+/// `SkillEngine` は `opencrab-actions` に依存できないため、フックの trait を core に置き、
+/// 実装（registry / sink を保持する `SubtaskToolDispatcher`）は actions 側に置く。
 pub trait ToolDispatcher: Send + Sync {
-    /// このツールを background subtask として dispatch すべきか。
-    ///
-    /// 制御系（spawn_subtask / cancel_subtask / report_progress）や配送系
-    /// （discord_send 等）、および run 内共有状態を書くツール（select_llm）は
-    /// `false`（＝従来どおり同期実行）を返すことを想定する。
-    fn should_dispatch(&self, tool_name: &str) -> bool;
-
-    /// このツールが**発話クラス**（撃ちっぱなし・DESIGN-RESUME-SETTLE §3.3・第三柱）か。
-    ///
-    /// `true` のツール（reply/reaction/repost）は subtask 化も settle も resume もせず、
-    /// **同ターンで inline 実行して配送**し、モデルへ領収書（tool_result 本文）を返さず
-    /// 会話に機械行も残さない。`should_dispatch` は発話クラスに対して `false`
-    /// （＝背景 subtask 化しない）を返すこと。既定は `false`（従来ツールは非発話）。
+    /// このツールが**発話クラス**（撃ちっぱなし・reply/reaction/repost）か。発話は main ターンで
+    /// 配送され、会話に機械行を残さない。
     fn is_utterance(&self, _tool_name: &str) -> bool {
         false
     }
 
-    /// **同一バッチのツール呼び出し群**を 1 本の background subtask として起動し、
-    /// 同期的にマーカーを返す。
-    ///
-    /// バッチを 1 本にまとめるのは順序保証のためである。tool_call ごとに別タスクを
-    /// spawn すると `write_file` → `execute_shell("cargo build")` のような依存順が
-    /// 崩れる（速い方が先に完走する）。1 subtask 内で `calls` の順に逐次実行すれば、
-    /// LLM が並べた順序がそのまま保たれ、完了通知（＝親の resume）も 1 回で済む。
-    ///
-    /// 実処理（`executor.execute_with_id`）は別タスクで走り、完了で
-    /// `settle_completed`（DB 永続化 → sink 発火）が親セッションを resume させる。
-    fn dispatch_batch(&self, calls: &[DispatchCall]) -> DispatchOutcome;
+    /// Starts one background work subtask that continues `handoff` with the caller of this
+    /// turn, and returns at once. The main turn does not wait for it.
+    fn hand_off(&self, handoff: WorkHandoff) -> DispatchOutcome;
 }
 
 // ---------------------------------------------------------------------------

@@ -60,8 +60,8 @@ pub use subtask::{
     cancel_subtask, default_non_dispatch_tools, dispatch_settled, steer_subtask, CancelOutcome,
     NoopCompletionSink, SettleKind, SharedExecutor, SpawnedSubtask, SteerOutcome,
     SubtaskCompletionSink, SubtaskLifecycle, SubtaskLifecycleEvent, SubtaskLifecycleStatus,
-    SubtaskRegistry, SubtaskSettled, SubtaskToolDispatcher, DEFAULT_DISPATCH_TIMEOUT_SECS,
-    STEER_LOG_TYPE,
+    SubtaskRegistry, SubtaskSettled, SubtaskToolDispatcher, WorkExecutor, WorkRun, WorkRunner,
+    DEFAULT_DISPATCH_TIMEOUT_SECS, STEER_LOG_TYPE,
 };
 pub use subtask_registries::SubtaskRegistries;
 pub use timed_fire::{

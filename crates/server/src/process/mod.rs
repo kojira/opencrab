@@ -19,6 +19,7 @@ mod prompt;
 pub use prompt::TURN_COMPLETION_RULES;
 mod skills;
 mod wiring;
+mod work;
 
 pub use budget::{
     build_conversation_string, build_conversation_string_with_memory_index,
@@ -366,6 +367,7 @@ pub async fn run_agent_response(
     // は解決も要求もせず、engine は上限未指定のまま＝プロバイダ内部既定に委ねる（切り捨ては
     // 方針3の incomplete→Length→bail が担う）。解決は effective_model（ターン単位）で行う——
     // context_window 予算計算と同じ流儀・同じ粒度（ターン中にモデルは変わらない）。
+    let mut engine_max_output_tokens = None;
     if state
         .llm_router
         .get()
@@ -379,12 +381,20 @@ pub async fn run_agent_response(
             resolve_model_max_output_tokens(&conn, &effective_model).map_err(anyhow::Error::msg)?
         };
         engine.set_max_output_tokens(max_out);
+        engine_max_output_tokens = Some(max_out);
     }
 
     // #284: LLM へ返す tool_result のサイズ上限と退避先。engine 側で上限を効かせ、
     // 全文はワークスペースへ残す（エージェントが read_file で続きを読める）。
     // 退避先は inline のログ callback / dispatch 経路と**同じ root**を使う。
     engine.set_tool_result_offload(session_id.to_string(), Some(tool_result_workspace.clone()));
+
+    // gateway 宣言 DI operation の名前。これらの tool_call は arguments を会話へ verbatim 保持する。
+    let di_op_names: std::collections::HashSet<String> = req
+        .gateway_actions
+        .as_ref()
+        .map(|ga| ga.definitions().into_iter().map(|d| d.name).collect())
+        .unwrap_or_default();
 
     // 走行中のターンへは新着（発言・完了）を差し込まない。来たものは次のターンで扱う
     // （差し込みは時系列の逆転や二重処理の原因になった）。
@@ -400,32 +410,46 @@ pub async fn run_agent_response(
         )));
     }
 
-    // 自動 dispatch（非ブロック）フックの注入。depth0 かつ完了再注入 sink が配線
-    // されているときだけ有効化する。sink 未配線（REST 一発呼び等）や sub-engine は
-    // 従来どおり全ツール inline 実行（後方互換・非破壊）。
+    // D-1151: a main turn (depth 0 with a completion path) never runs a tool itself. When a
+    // generation has any non-utterance tool call, the rest of the turn goes to ONE background
+    // work subtask with this turn's caller, and the turn ends. Without a completion path (a
+    // one-shot REST call, a sub-run) the run executes its tools in order as before.
     if depth == 0 && state.config().subtask.auto_dispatch {
         if let Some(sink) = req.completion_sink.clone() {
-            let registry = subtask_registry.clone();
-            // inbound の返信先（gateway 不透明 token / #167）を dispatcher へ渡す。
-            // dispatch した subtask の `SpawnedSubtask.reply_target` に載り、settle 時に
-            // sink へ届く（session_id から返信先を復元できない gateway 用）。
+            let work_origin = req
+                .work_origin
+                .clone()
+                .or_else(|| req.initial_read_origin.clone());
+            let runner = work::work_runner(work::WorkContext {
+                state: state.clone(),
+                agent_id: agent_id.to_string(),
+                agent_name: agent_name.to_string(),
+                executor: executor.clone(),
+                depth,
+                reasoning_effort: agent_reasoning_effort.clone(),
+                web_search: agent_web_search,
+                max_output_tokens: engine_max_output_tokens,
+                workspace_root: tool_result_workspace.clone(),
+                last_metrics_id: last_metrics_id.clone(),
+                di_op_names: di_op_names.clone(),
+            });
             let dispatcher = opencrab_actions::SubtaskToolDispatcher::new(
-                executor.clone(),
-                registry,
+                executor.utterance_tool_names(),
+                runner,
+                subtask_registry.clone(),
                 state.db.clone(),
                 sink,
                 agent_id.to_string(),
                 session_id.to_string(),
             )
-            .with_reply_target(req.reply_target.clone())
-            // 背景バッチの観測（D-1087）: ツール実行は親ターンの 1 つ下の走行として載る。
+            // D-1151: the work is for the said that started it (or, in a completion turn, for
+            // the said of the work it completes). Its completion turn gets this as its work
+            // origin; a gateway without a reply token sees it as the reply target.
+            .with_reply_target(req.reply_target.clone().or_else(|| work_origin.clone()))
+            .with_origin(work_origin.clone())
             .with_depth(depth)
-            // このターンの呼び出し元を dispatch した subtask へ引き継ぐ（#298）。
-            // 決着で親会話を resume する sink が、元の権限のまま再開できる
-            // （落とすと owner/trusted のツールが resume 後に丸ごと消える）。
+            // The work subtask runs, and its completion turn starts, with this turn's caller.
             .with_caller(run_caller.clone())
-            // 大きい tool_result は inline 経路と同様にワークスペースへ退避する
-            // （DB へ無制限に入れると resume 時の会話再構築が context 予算を溢れる）。
             .with_workspace_root(Some(tool_result_workspace.clone()));
             engine.set_tool_dispatcher(std::sync::Arc::new(dispatcher));
         }
@@ -488,11 +512,6 @@ pub async fn run_agent_response(
     if req.persist_turn_logs {
         // gateway 宣言 DI operation の名前（RunRequest.gateway_actions 由来・runtime・core に
         // platform 語彙なし）。これらの tool_call は arguments を会話へ verbatim 保持する。
-        let di_op_names: std::collections::HashSet<String> = req
-            .gateway_actions
-            .as_ref()
-            .map(|ga| ga.definitions().into_iter().map(|d| d.name).collect())
-            .unwrap_or_default();
         set_turn_log_callbacks(
             &mut engine,
             turn_log_writer.clone(),

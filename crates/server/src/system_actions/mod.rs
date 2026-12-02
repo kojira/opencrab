@@ -77,6 +77,26 @@ impl SystemGatewayActions {
         current
     }
 
+    /// D-1151: a subtask id as the agent sees it in its conversation (`sN`) or the full id.
+    /// The `sN` number is resolved against the caller's conversation; anything else is the id.
+    pub(crate) fn resolve_subtask_id(&self, given: &str, ctx: &GatewayCallContext) -> String {
+        let Some(session_id) = ctx.session_id.as_deref().filter(|_| given.starts_with('s')) else {
+            return given.to_string();
+        };
+        let session_id = self.conversation_session(session_id);
+        let Ok(conn) = self.state.db.lock() else {
+            return given.to_string();
+        };
+        let Ok(logs) = opencrab_db::queries::list_session_logs_by_session(&conn, &session_id)
+        else {
+            return given.to_string();
+        };
+        drop(conn);
+        opencrab_core::conversation::ConversationRefs::build(&logs, &ctx.agent_id)
+            .resolve_short_ref(given)
+            .unwrap_or_else(|| given.to_string())
+    }
+
     /// `ctx` のセッションを [`Self::conversation_session`] へ差し替えた写し（「この会話」を
     /// 対象にするツール用）。
     pub(crate) fn conversation_ctx(&self, ctx: &GatewayCallContext) -> GatewayCallContext {
