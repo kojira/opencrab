@@ -62,6 +62,25 @@ impl SystemGatewayActions {
         }
     }
 
+    /// The session a `cancel_subtask` / `steer_subtask` call manages subtasks as: the caller's
+    /// own session when the target is its child, otherwise the conversation it works in
+    /// (D-1151: tools run in a work subtask, which manages the subtasks of its conversation).
+    fn manager_session(
+        &self,
+        registry: &SubtaskRegistry,
+        subtask_id: &str,
+        ctx: &GatewayCallContext,
+    ) -> Option<String> {
+        let own_child = registry
+            .get(subtask_id)
+            .is_some_and(|s| Some(s.parent_session_id.as_str()) == ctx.session_id.as_deref());
+        if own_child {
+            ctx.session_id.clone()
+        } else {
+            self.conversation_ctx(ctx).session_id
+        }
+    }
+
     /// 実行中 subtask の停止（#161・#157 S2）。共有 `SubtaskRegistry` を引き、認可
     /// （親セッション/owner 限定）・abort・除去・lifecycle 通知・親ログ記録・sink 通知を
     /// server-neutral の `cancel_subtask` に委ねる。**これが唯一の実装**で、transport 固有の
@@ -83,13 +102,14 @@ impl SystemGatewayActions {
         // `is_owner` bool ではなく caller を丸ごと渡すのは、1本化で「セッション一致」だけでは
         // 見知らぬ相手のターンから Owner 由来の subtask を止められてしまうため。
         let caller: opencrab_actions::CallerIdentity = (&ctx.caller).into();
+        let conversation = self.manager_session(registry, subtask_id, ctx);
         match neutral_cancel_subtask(
             registry,
             &self.state.db,
             self.completion_sink.as_deref(),
             subtask_id,
             caller,
-            ctx.session_id.as_deref(),
+            conversation.as_deref(),
         ) {
             CancelOutcome::Cancelled => GatewayActionResult {
                 success: true,
@@ -129,13 +149,14 @@ impl SystemGatewayActions {
         };
         // 認可は cancel と同じ caller ベース（#331 / #647）。
         let caller: opencrab_actions::CallerIdentity = (&ctx.caller).into();
+        let conversation = self.manager_session(registry, subtask_id, ctx);
         match neutral_steer_subtask(
             registry,
             &self.state.db,
             subtask_id,
             message,
             caller,
-            ctx.session_id.as_deref(),
+            conversation.as_deref(),
         ) {
             SteerOutcome::Accepted => GatewayActionResult {
                 success: true,

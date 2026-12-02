@@ -286,37 +286,46 @@ async fn spawn_subtask_reports_started_then_completed_to_the_lifecycle_observer(
         .await
         .expect("spawn する run が失敗した");
 
-    // The subtask settles in its own task; poll briefly (it is normally immediate).
-    for _ in 0..250 {
-        if capture
-            .statuses()
+    // D-1151: the main turn hands `spawn_subtask` to a work subtask, which spawns the task.
+    // Both settle in their own tasks; poll briefly (it is normally immediate).
+    let completed = |c: &RecordingLifecycleSink| {
+        c.statuses()
             .iter()
-            .any(|(status, _)| *status == opencrab_actions::SubtaskLifecycleStatus::Completed)
-        {
+            .filter(|(status, _)| *status == opencrab_actions::SubtaskLifecycleStatus::Completed)
+            .count()
+    };
+    for _ in 0..250 {
+        if completed(&capture) == 2 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
     let statuses = capture.statuses();
+    let tasks = capture.tasks();
+    let spawned = tasks
+        .iter()
+        .position(|t| t.as_deref() == Some("短い仕事"))
+        .expect("started carries the task");
+    let run_id = statuses[spawned].1.clone();
+    let of_run: Vec<_> = statuses
+        .iter()
+        .zip(tasks.iter())
+        .filter(|((_, id), _)| *id == run_id)
+        .collect();
     assert_eq!(
-        statuses
-            .iter()
-            .map(|(status, _)| *status)
-            .collect::<Vec<_>>(),
+        of_run.iter().map(|((status, _), _)| *status).collect::<Vec<_>>(),
         vec![
             opencrab_actions::SubtaskLifecycleStatus::Started,
             opencrab_actions::SubtaskLifecycleStatus::Completed,
         ],
         "{statuses:?}"
     );
-    assert_eq!(statuses[0].1, statuses[1].1, "same run id for both events");
-    assert_eq!(
-        capture.tasks()[0].as_deref(),
-        Some("短い仕事"),
-        "started carries the task; the terminal event does not need it"
+    assert!(
+        of_run[1].1.is_none(),
+        "the terminal event does not need the task"
     );
-    assert!(capture.tasks()[1].is_none());
+    assert_eq!(completed(&capture), 2, "the work subtask settles too: {statuses:?}");
 }
 
 /// `report_progress` reports `progress` with the message as its detail.
@@ -400,17 +409,8 @@ async fn tools_inside_a_subtask_are_observed_with_the_subtask_run_key() {
     let session_id = format!("web-{agent_id}-u-nested");
     insert_member_session(&state, &session_id, &agent_id);
 
-    mock.push_tool_call_response(vec![ToolCall {
-        id: "tc-spawn-n".to_string(),
-        call_type: "function".to_string(),
-        function: FunctionCall {
-            name: "spawn_subtask".to_string(),
-            arguments: serde_json::json!({"task": "二つのツールを走らせる", "label": "two tools"})
-                .to_string(),
-        },
-    }]);
-    mock.push_text_response("投げたよ⚡\nNO_REPLY");
-    // サブタスク自身が 2 つのツールを呼ぶ（単一バッチ）。
+    // D-1151: the main turn calls two tools; they run in one work subtask (a run one level
+    // below the turn), which then gives its final answer.
     mock.push_tool_call_response(vec![
         ToolCall {
             id: "tc-sub-1".to_string(),
@@ -481,14 +481,11 @@ async fn tools_inside_a_subtask_are_observed_with_the_subtask_run_key() {
             "{tool} {status}: 走行の run key を名乗る"
         );
     }
-    // 親の `spawn_subtask`（制御ツール・inline）の間に走行が始まり、中のツールが走り、
-    // 走行が終端する。中のツール実行は必ず開始と終端のあいだに、2 本とも順に並ぶ。
+    // 走行が始まり、中のツールが走り、走行が終端する。main ターンはツールを実行しない。
     assert_eq!(
         capture.order(),
         vec![
-            "tool:spawn_subtask:started".to_string(),
             "lifecycle:started".to_string(),
-            "tool:spawn_subtask:completed".to_string(),
             "tool:describe_tools:started".to_string(),
             "tool:describe_tools:completed".to_string(),
             "tool:describe_tools:started".to_string(),
