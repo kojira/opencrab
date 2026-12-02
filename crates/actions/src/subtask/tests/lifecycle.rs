@@ -145,7 +145,7 @@
             db: db.clone(),
             outcome: cancel_outcome.clone(),
         });
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             executor,
             registry.clone(),
             db.clone(),
@@ -184,7 +184,7 @@
         let registry: SubtaskRegistry = Arc::new(DashMap::new());
         let sink = Arc::new(RecordingSink::default());
 
-        let dispatcher = SubtaskToolDispatcher::new(
+        let dispatcher = test_dispatcher(
             Arc::new(FakeExecutor { pending: false }) as Arc<dyn ActionExecutor>,
             registry.clone(),
             db.clone(),

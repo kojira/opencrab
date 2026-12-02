@@ -139,19 +139,102 @@
         }
     }
 
-    /// 単一ツールを 1 バッチとして dispatch するテストヘルパ
-    /// （engine は `dispatch_batch` しか呼ばない）。
+    /// A tool call for a hand-off.
+    pub(crate) fn tool_call(tool: &str, id: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            call_type: "function".to_string(),
+            function: opencrab_llm_types::FunctionCall {
+                name: tool.to_string(),
+                arguments: args.to_string(),
+            },
+        }
+    }
+
+    /// A work runner standing in for the LLM loop: it runs the handed-off calls on `executor`
+    /// in order and ends with their results as its final answer (one call: that result; more:
+    /// a JSON array of `{tool, tool_call_id, result}`).
+    pub(crate) fn executor_runner(executor: Arc<dyn ActionExecutor>) -> crate::WorkRunner {
+        Arc::new(move |run: crate::WorkRun| {
+            let executor = executor.clone();
+            Box::pin(async move {
+                let mut results = Vec::new();
+                for call in &run.handoff.pending {
+                    let result = executor
+                        .execute_with_id(&call.function.name, &call.arguments_json(), &call.id)
+                        .await;
+                    results.push((call.function.name.clone(), call.id.clone(), result));
+                }
+                let response = if results.len() == 1 {
+                    serde_json::to_string(&results[0].2).unwrap()
+                } else {
+                    serde_json::to_string(
+                        &results
+                            .iter()
+                            .map(|(tool, id, r)| {
+                                serde_json::json!({"tool": tool, "tool_call_id": id, "result": r})
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap()
+                };
+                Ok(opencrab_core::EngineResult {
+                    response,
+                    iterations: 1,
+                    tool_calls_made: results.len(),
+                    stopped_by_limit: false,
+                    explicit_termination: None,
+                    silent_origins: Vec::new(),
+                    last_posting_utterance_id: None,
+                    last_generation_had_continuation_speech: false,
+                    xml_fallback_parses: 0,
+                })
+            })
+        })
+    }
+
+    /// The dispatcher a turn builds, with [`executor_runner`] as its work runner.
+    pub(crate) fn test_dispatcher(
+        executor: Arc<dyn ActionExecutor>,
+        registry: SubtaskRegistry,
+        db: opencrab_db::Db,
+        sink: Arc<dyn SubtaskCompletionSink>,
+        agent_id: impl Into<String>,
+        parent_session_id: impl Into<String>,
+    ) -> SubtaskToolDispatcher {
+        SubtaskToolDispatcher::new(
+            executor.utterance_tool_names(),
+            executor_runner(executor),
+            registry,
+            db,
+            sink,
+            agent_id,
+            parent_session_id,
+        )
+    }
+
+    /// Hands off `calls` (the main turn's pending tool calls).
+    pub(crate) fn hand_off_calls(
+        dispatcher: &SubtaskToolDispatcher,
+        calls: Vec<ToolCall>,
+    ) -> DispatchOutcome {
+        dispatcher.hand_off(opencrab_core::WorkHandoff {
+            messages: Vec::new(),
+            pending: calls,
+            model: "mock:test".to_string(),
+            system_cache_segments: None,
+            conversation_waters: None,
+        })
+    }
+
+    /// Hands off one tool call.
     pub(crate) fn dispatch_one(
         dispatcher: &SubtaskToolDispatcher,
         tool_name: &str,
         args: serde_json::Value,
         tool_call_id: &str,
     ) -> DispatchOutcome {
-        dispatcher.dispatch_batch(&[DispatchCall {
-            tool_name: tool_name.to_string(),
-            args,
-            tool_call_id: tool_call_id.to_string(),
-        }])
+        hand_off_calls(dispatcher, vec![tool_call(tool_name, tool_call_id, args)])
     }
 
     #[test]

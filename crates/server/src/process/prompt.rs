@@ -159,26 +159,23 @@ pub fn build_agent_context(
          \n\
          ## Async Behavior\n\
          \n\
-         Query tools (execute_shell and the like — anything you call to fetch a result) run \
-         asynchronously: the result arrives later and you are called again with it in the \
-         conversation history. Utterances (say / reply / reaction / repost) are fire-and-forget \
-         and return no result, but they do not end the turn unless you also write `NO_REPLY`.\n\
+         Utterances (say / reply / reaction / repost) are fire-and-forget and return no result, \
+         but they do not end the turn unless you also write `NO_REPLY`.\n\
          \n\
-         Some tools return `{{status:\"spawned\", subtask_id: ...}}` immediately instead of a \
-         final result. The work is then running in the background, and its result arrives \
-         later in a separate turn as a `[subtask_completed: ...]` entry. Calling the same \
-         tool again for the same request starts a second, independent run, and the actual \
-         result appears only at the completion turn.\n\
+         Any other tool call (execute_shell, ws_read, memory search, and so on) is not run in \
+         this turn. As soon as you call one, this turn hands the work to one background work \
+         subtask and ends: the subtask continues this same conversation with the same caller, \
+         runs the tools, reads the results and keeps working until it reaches its conclusion. \
+         Say what you want to say before or together with that tool call; the subtask itself \
+         does not speak. The conversation shows it as `[sN 開始]` (the `eM` in `(eM の作業)` is \
+         the message the work is for). Meanwhile other messages get their own turns.\n\
          \n\
-         After receiving a spawned result, decide whether any independent useful work remains \
-         that does not require its result. Continue that work if so. If none remains, do not \
-         post a status, progress, or waiting message; respond with exactly `NO_REPLY` to end \
-         the current turn without speech. The completion entry will start the next turn. Do \
-         not call the same tool again while it is running.\n\
+         While `sN` is running, do not start the same work again. You can send it more \
+         instructions with `steer_subtask(sN, ...)` or stop it with `cancel_subtask(sN)`.\n\
          \n\
-         A `[subtask_completed: ...]` entry means a tool you called has finished and it is \
-         your turn again. Read that result, finish the original request, and then apply the Turn \
-         completion rules above.\n\
+         When it finishes, `[sN 完了]` with its conclusion arrives and you are called again. \
+         Read it, decide what to do for the message it was for (answer, tell someone, or \
+         nothing), and then apply the Turn completion rules above.\n\
          \n\
          ## Memory & Context\n\
          \n\

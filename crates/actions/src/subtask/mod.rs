@@ -25,8 +25,12 @@ mod dispatcher;
 mod manage;
 mod settle;
 mod sink;
+mod work_executor;
 
-pub use dispatcher::{default_non_dispatch_tools, SharedExecutor, SubtaskToolDispatcher};
+pub use dispatcher::{
+    default_non_dispatch_tools, work_note, SharedExecutor, SubtaskToolDispatcher, WorkRun,
+    WorkRunner,
+};
 pub use manage::{
     cancel_subtask, steer_subtask, CancelOutcome, SteerOutcome, CANCELLED_BY_REQUEST,
     STEER_LOG_TYPE,
@@ -36,6 +40,7 @@ pub use sink::{
     dispatch_settled, NoopCompletionSink, SubtaskCompletionSink, SubtaskLifecycleEvent,
     SubtaskLifecycleStatus, SubtaskSettled,
 };
+pub use work_executor::WorkExecutor;
 
 /// dispatch した subtask の既定タイムアウト（秒）。`spawn_subtask` の既定と揃える
 /// （旧 `crates/discord` の `subtask_engine.rs` の `timeout_secs`。現行は gateway リポジトリ）。

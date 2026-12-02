@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use opencrab_core::{
-    ActionExecutor, ActionResult, DispatchCall, DispatchOutcome, FunctionDefinition, ToolDispatcher,
+    ActionExecutor, ActionResult, DispatchOutcome, FunctionDefinition, ToolCall, ToolDispatcher,
 };
 
 include!("sink.rs");

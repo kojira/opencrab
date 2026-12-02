@@ -148,13 +148,22 @@ impl<R: AgentRuntime> SubtaskCompletionSink for ExtgateCompletionSink<R> {
         false
     }
 
-    /// 完了は常に次のターンで届ける。親ターンが走行中なら、そのターンの終了を
-    /// セッション直列ロックで待ってから始まる。走行中ターンへの差し込みはしない。
+    /// D-1151: the completion of a work subtask starts ONE main-session turn (queued behind
+    /// the session's other turns by the session lock) with the work's caller. In it the agent
+    /// sees `[sN 完了]` and decides what to say.
     fn deliver_continuation(&self, ev: SubtaskSettled) {
         let sink = self.clone();
         tokio::spawn(async move {
             resume_v3_turn(sink, ev).await;
         });
+    }
+
+    /// D-1151: a cancelled subtask is also an end the main session reacts to, like its
+    /// completion.
+    fn on_subtask_cancelled(&self, ev: SubtaskSettled) {
+        if self.owns_parent_session(&ev.session_id) {
+            self.deliver_continuation(ev);
+        }
     }
 
     /// D-1087: 走行のライフサイクルも同じ活動 stream に載せる。観測者が居なければ何もしない。
@@ -173,9 +182,10 @@ impl<R: AgentRuntime> SubtaskCompletionSink for ExtgateCompletionSink<R> {
 }
 
 async fn resume_v3_turn<R: AgentRuntime>(sink: ExtgateCompletionSink<R>, ev: SubtaskSettled) {
-    // resume は発端 said の無い自己ターン。heartbeat（#925）と完全に同型なので共有ヘルパへ
-    // 委譲する（単一実装）。D-1093: core は返信先を決めないので、resume も返信先を持ち回らない。
-    run_v3_said_less_turn(sink, ev.caller.clone(), None).await;
+    // 完了ターンは発端 said の無い自己ターン。heartbeat（#925）と同型なので共有ヘルパへ委譲する。
+    // D-1151: the work's said (its origin, carried as the subtask's reply target) stays the
+    // origin of any work this turn hands off again.
+    run_v3_said_less_turn(sink, ev.caller.clone(), None, ev.reply_target.clone()).await;
 }
 
 /// gateway の `system_context`（Nostr の応答文脈・オーナー鍵・heartbeat 指示）を system の
@@ -221,6 +231,7 @@ pub(crate) async fn run_v3_said_less_turn<R: AgentRuntime>(
     sink: ExtgateCompletionSink<R>,
     caller: CallerIdentity,
     trigger: Option<String>,
+    work_origin: Option<String>,
 ) {
     let locks = sink.runtime.session_locks();
     let session_id = sink.session_id.clone();
@@ -281,6 +292,7 @@ pub(crate) async fn run_v3_said_less_turn<R: AgentRuntime>(
                         "extgate",
                         caller.clone(),
                     )
+                    .with_work_origin(work_origin.clone())
                     // #964: resume ターンで畳み込んだ said にも、その said を含む LLM request の
                     // 直前に read+origin を付ける（主ターンと同じ境界・1 origin 1 回）。同時に
                     // origin を畳み込み済みに記録し独立ターンを抑止。

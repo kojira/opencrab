@@ -72,6 +72,8 @@ impl SystemGatewayActions {
         let Some(subtask_id) = args.get("subtask_id").and_then(|v| v.as_str()) else {
             return err("cancel_subtask: 'subtask_id' is required".to_string());
         };
+        let subtask_id = self.resolve_subtask_id(subtask_id, ctx);
+        let subtask_id = subtask_id.as_str();
         let Some(registry) = self.subtask_registry.as_ref() else {
             // dispatch 未配線（走行中 subtask を追跡していない）→ 不在扱い。
             return err(format!("cancel_subtask: subtask '{subtask_id}' not found"));
@@ -113,6 +115,8 @@ impl SystemGatewayActions {
         let Some(subtask_id) = args.get("subtask_id").and_then(|v| v.as_str()) else {
             return err("steer_subtask: 'subtask_id' is required".to_string());
         };
+        let subtask_id = self.resolve_subtask_id(subtask_id, ctx);
+        let subtask_id = subtask_id.as_str();
         let Some(message) = args.get("message").and_then(|v| v.as_str()) else {
             return err("steer_subtask: 'message' is required".to_string());
         };

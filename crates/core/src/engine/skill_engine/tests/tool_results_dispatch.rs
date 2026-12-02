@@ -1,51 +1,19 @@
-    /// dispatch 対象ツールは inline 実行（executor）されず、**同ターンで** spawned
-    /// マーカーが tool_result として返り、次イテレーションでエージェントが継続すること。
+    /// D-1151: a main turn's tool call is not run by the turn (the executor is not called) and
+    /// no tool result is seated: the turn hands the work off and ends after one LLM call. The
+    /// generation's text is the turn's reply on a lane without a delivery hook.
     #[tokio::test]
-    async fn test_auto_dispatch_returns_spawned_marker_same_turn() {
+    async fn test_auto_dispatch_hands_off_and_ends_the_turn() {
         use std::sync::{Arc, Mutex};
 
-        // 1回目: ツール呼び出し（dispatch 対象）。2回目: 最終テキスト。
-        let llm = MockLlm::new(vec![
-            tool_call_response(vec![tc(
-                "tc-1",
-                "nostr_generate_key",
-                serde_json::json!({}),
-            )]),
-            final_text_response("鍵の生成を開始しました"),
-        ]);
-        // executor が呼ばれたら記録する（dispatch 対象は呼ばれてはならない）。
-        struct SpyExecutor {
-            called: Arc<Mutex<Vec<String>>>,
-        }
-        #[async_trait]
-        impl ActionExecutor for SpyExecutor {
-            async fn execute(&self, name: &str, _args: &Value) -> ActionResult {
-                self.called.lock().unwrap().push(name.to_string());
-                ActionResult {
-                    success: true,
-                    data: serde_json::json!(null),
-                    error: None,
-                    ..Default::default()
-                }
-            }
-            fn list_tools(&self) -> Vec<FunctionDefinition> {
-                vec![]
-            }
-        }
+        let llm = MockLlm::new(vec![resp(
+            Some("鍵の生成を始める"),
+            vec![tc("tc-1", "nostr_generate_key", serde_json::json!({}))],
+        )]);
         let called = Arc::new(Mutex::new(Vec::new()));
-        let executor = SpyExecutor {
-            called: called.clone(),
-        };
-
+        let executor = MockExecutor::new().with_call_log(called.clone());
         let mut engine = SkillEngine::new(Box::new(llm), Box::new(executor), 10);
-        let dispatcher = Arc::new(RecordingDispatcher::new(&[
-            "spawn_subtask",
-            "report_progress",
-            "cancel_subtask",
-        ]));
+        let dispatcher = Arc::new(RecordingDispatcher::new(&[]));
         engine.set_tool_dispatcher(dispatcher.clone());
-
-        // 2回目の LLM 呼び出しが見る messages を記録し、spawned マーカーの再注入を検証する。
         let seen_tool_results: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let seen_clone = seen_tool_results.clone();
         engine.add_on_tool_result(move |_id, name, json, _err| {
@@ -57,24 +25,14 @@
             .await
             .unwrap();
 
-        // dispatch されたので executor は呼ばれない。
-        assert!(
-            called.lock().unwrap().is_empty(),
-            "dispatch 対象ツールは inline executor で実行されてはならない"
-        );
-        // dispatcher.dispatch が1回呼ばれた。
+        assert!(called.lock().unwrap().is_empty(), "the main turn runs no tool");
         assert_eq!(
             dispatcher.dispatched.lock().unwrap().as_slice(),
             &["nostr_generate_key"]
         );
-        // tool_result は spawned マーカー（同ターン返却）。
-        let seen = seen_tool_results.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert!(seen[0].contains("\"status\":\"spawned\""));
-        assert!(seen[0].contains("\"subtask_id\":\"sub-for-nostr_generate_key\""));
-        // エージェントは自分のターンで継続して最終応答を出す。
-        assert_eq!(result.response, "鍵の生成を開始しました");
-        assert_eq!(result.iterations, 2);
+        assert!(seen_tool_results.lock().unwrap().is_empty(), "no tool row in the main session");
+        assert_eq!(result.response, "鍵の生成を始める");
+        assert_eq!(result.iterations, 1);
     }
 
     /// #284: **巨大なツール結果を生のまま LLM へ返さない。**
@@ -241,34 +199,27 @@
         );
     }
 
-    /// control 系ツール（report_progress 等）は dispatch されず inline 実行される。
+    /// D-1151: control tools (report_progress, describe_tools, …) are handed off too: a main
+    /// turn runs no tool at all.
     #[tokio::test]
-    async fn test_control_tools_not_dispatched() {
+    async fn test_control_tools_are_handed_off_too() {
         use std::sync::Arc;
 
-        let llm = MockLlm::new(vec![
-            tool_call_response(vec![tc("tc-1", "test_tool", serde_json::json!({}))]),
-            final_text_response("done"),
-        ]);
-        let executor = MockExecutor::new().add_result(
-            "test_tool",
-            ActionResult {
-                success: true,
-                data: serde_json::json!({"ok": true}),
-                error: None,
-                ..Default::default()
-            },
-        );
+        let llm = MockLlm::new(vec![tool_call_response(vec![tc(
+            "tc-1",
+            "describe_tools",
+            serde_json::json!({}),
+        )])]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor = MockExecutor::new().with_call_log(calls.clone());
         let mut engine = SkillEngine::new(Box::new(llm), Box::new(executor), 10);
-        // test_tool を control 扱いにして dispatch させない。
-        let dispatcher = Arc::new(RecordingDispatcher::new(&["test_tool"]));
+        let dispatcher = Arc::new(RecordingDispatcher::new(&[]));
         engine.set_tool_dispatcher(dispatcher.clone());
 
         let result = engine.run("system", "go", "test-model").await.unwrap();
-        // dispatch されず inline 実行された（dispatched は空）。
-        assert!(dispatcher.dispatched.lock().unwrap().is_empty());
+        assert_eq!(dispatcher.dispatched.lock().unwrap().as_slice(), &["describe_tools"]);
+        assert!(calls.lock().unwrap().is_empty());
         assert_eq!(result.tool_calls_made, 1);
-        assert_eq!(result.response, "done");
     }
 
 

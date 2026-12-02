@@ -101,9 +101,9 @@
         );
     }
 
-    /// #880: 照会が混在すると次の LLM 呼び出しが必要なので、発話にも最小 ack を対で積む。
+    /// #880 / D-1151: 照会が混在すると発話にも最小 ack を対で積み、照会は work subtask へ渡す。
     #[tokio::test]
-    async fn utterance_reply_mixed_with_resolve_keeps_ack_and_second_llm_call() {
+    async fn utterance_reply_mixed_with_resolve_keeps_ack_and_hands_off_the_query() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
 
@@ -134,7 +134,6 @@
                     tc("reply-1", "reply", serde_json::json!({"text": "返信本文"})),
                     tc("resolve-1", "resolve", serde_json::json!({"ref": "e1"})),
                 ]),
-                final_text_response("照会を開始しました"),
             ]),
             calls: chat_calls.clone(),
             requests: requests.clone(),
@@ -152,32 +151,25 @@
             .await
             .expect("混在生成は tool_result を読んで完了する");
 
+        // D-1151: the main turn speaks the reply, then hands the query to the work subtask and
+        // ends. The work subtask continues from the hand-off (reply ack seated, resolve pending).
         assert_eq!(executor_calls.lock().unwrap().as_slice(), &["reply"]);
         assert_eq!(
             dispatcher.dispatched.lock().unwrap().as_slice(),
             &["resolve"]
         );
-        assert_eq!(chat_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(result.iterations, 2);
-        let requests = requests.lock().unwrap();
-        let second_messages = &requests[1].messages;
+        assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.iterations, 1);
+        let _ = requests;
+        let handoff = dispatcher.last.lock().unwrap().clone().unwrap();
         assert!(
-            second_messages.iter().any(|message| {
+            handoff.messages.iter().any(|message| {
                 message.role == Role::Tool
                     && message.tool_call_id.as_deref() == Some("reply-1")
                     && message.text_content() == Some("{}")
             }),
-            "混在時は reply の最小 ack {{}} を次の LLM 呼び出しへ積む"
+            "混在時は reply の最小 ack {{}} を hand-off に積む"
         );
-        assert!(
-            second_messages.iter().any(|message| {
-                message.role == Role::Tool
-                    && message.tool_call_id.as_deref() == Some("resolve-1")
-                    && message
-                        .text_content()
-                        .is_some_and(|text| text.contains("\"status\":\"spawned\""))
-            }),
-            "resolve は従来どおり spawned マーカーを次の LLM 呼び出しへ積む"
-        );
+        assert_eq!(handoff.pending[0].id, "resolve-1");
     }
 

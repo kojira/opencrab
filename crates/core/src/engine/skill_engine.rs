@@ -5,9 +5,11 @@ mod partial_text;
 mod run;
 mod run_helpers;
 mod silent_origins;
+mod tools;
 mod turn_budget;
 mod turn_view;
 mod view_images;
+mod work;
 
 use anyhow::Result;
 use tracing;

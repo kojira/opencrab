@@ -733,8 +733,8 @@
             text_response("取得結果を確認した\nNO_REPLY"),
         ]);
         let executor = MockExecutor::new().add_result("resolve", successful_action_result());
-        let mut engine = SkillEngine::new(Box::new(llm), Box::new(executor), 10);
-        engine.set_tool_dispatcher(Arc::new(RecordingDispatcher::new(&["resolve"])));
+        // D-1151: tools run where they are read — in a run without a dispatcher (a work subtask).
+        let engine = SkillEngine::new(Box::new(llm), Box::new(executor), 10);
 
         let result = engine
             .run("system", "取得して", "test-model")

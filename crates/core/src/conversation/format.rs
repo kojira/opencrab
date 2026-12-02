@@ -218,9 +218,14 @@ pub fn format_single_log_with_echo(
                 .as_ref()
                 .and_then(|value| value.get("tool_name").and_then(|v| v.as_str()))
                 .unwrap_or("unknown");
+            // D-1151: a cancelled subtask is named by its s number.
             let call_ref = refs
-                .and_then(|r| r.call_of(tool_call_id))
-                .map(|n| format!("c{n}"))
+                .and_then(|r| r.subtask_of(tool_call_id))
+                .map(|_| subtask_label(tool_call_id, refs))
+                .or_else(|| {
+                    refs.and_then(|r| r.call_of(tool_call_id))
+                        .map(|n| format!("c{n}"))
+                })
                 .unwrap_or_else(|| format!("id={tool_call_id}"));
             format!(
                 "[tool_cancelled]{}:\n[{}]: {} がキャンセルされた\n{}",
@@ -236,6 +241,9 @@ pub fn format_single_log_with_echo(
                     // 他の type を巻き込まない（設計 Q2 #8）。
                     if kind == "subtask_completed" {
                         return format_subtask_completed(&value, &log.content, &ts, refs);
+                    }
+                    if kind == "subtask_spawned" {
+                        return format_subtask_spawned(&value, &ts, refs);
                     }
                     // D-1120: a timed fire is an event of its turn; its message is shown as it was.
                     if kind == "timed_fire" {
@@ -337,12 +345,47 @@ fn format_subtask_completed(
 
     // subtask_id はセッション局所 s 番号へ（生 UUID を出さない・row295b）。refs 無し（単体表示）は
     // 採番できないので "subtask"。session_id/exit_reason 等の定型 field は会話に出さない。
-    let label = refs
-        .and_then(|r| r.subtask_of(subtask_id))
-        .map(|n| format!("s{n}"))
-        .unwrap_or_else(|| "subtask".to_string());
+    let label = subtask_label(subtask_id, refs);
 
     // 本文は畳んだ result だけ（ツール結果 blob は要約・散文はそのまま・切り詰めは fold 内の不変条件）。
     let body = fold_subtask_completed(exit_reason, result_str);
     format!("[{label} 完了]{ts}:\n{body}")
+}
+
+/// `sN`（未採番は "subtask"）に、作業の発端 said があれば ` (eM の作業)` を付ける（D-1151）。
+fn subtask_label(subtask_id: &str, refs: Option<&ConversationRefs>) -> String {
+    let Some(r) = refs else {
+        return "subtask".to_string();
+    };
+    let label = r
+        .subtask_of(subtask_id)
+        .map(|n| format!("s{n}"))
+        .unwrap_or_else(|| "subtask".to_string());
+    match r.subtask_event(subtask_id) {
+        Some(e) => format!("{label} (e{e} の作業)"),
+        None => label,
+    }
+}
+
+/// D-1151: the start of a work subtask (the main turn handed its work over). Its tool calls and
+/// results live in the subtask's own session; the main conversation shows this one line and,
+/// later, the completion.
+fn format_subtask_spawned(
+    value: &serde_json::Value,
+    ts: &str,
+    refs: Option<&ConversationRefs>,
+) -> String {
+    let subtask_id = value
+        .get("subtask_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let work = value
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(scrub_identifiers_for_display)
+        .unwrap_or_default();
+    let label = subtask_label(subtask_id, refs);
+    format!(
+        "[{label} 開始]{ts}:\n{work} をバックグラウンドで実行中（終わると [{label} 完了] が届く）"
+    )
 }

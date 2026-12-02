@@ -683,3 +683,11 @@ mod realtime_turn_test;
 #[cfg(test)]
 #[path = "agent_runtime_impl/session_effort_test.rs"]
 mod session_effort_test;
+
+#[cfg(test)]
+#[path = "agent_runtime_impl/work_subtask_support.rs"]
+mod work_subtask_support;
+
+#[cfg(test)]
+#[path = "agent_runtime_impl/work_subtask_test.rs"]
+mod work_subtask_test;

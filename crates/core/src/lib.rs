@@ -45,11 +45,11 @@ pub use continue_marker::{
     terminate_at_no_reply, NoReplyTermination, NO_REPLY_LOG_TARGET, NO_REPLY_SENTINEL,
 };
 pub use engine::{
-    ActionExecutor, ActionResult, ChatRequest, ChatResponse, DispatchCall, DispatchOutcome,
-    EngineResult, ExecutorRun, ExplicitTermination, FoldedInbound, FunctionDefinition,
-    LiveInboundSource, LlmCallFailed, LlmCallLog, LlmClient, LlmExchange, LlmExchangeLog,
-    OutputTextEvent, OutputTextSink, PartialTextEvent, PartialTextGate, PartialTextHook,
-    PromotionGate, ProviderToolHistory, SkillEngine, StoppedAtGatedTool, ToolCall, ToolDispatcher,
+    ActionExecutor, ActionResult, ChatRequest, ChatResponse, DispatchOutcome, EngineResult,
+    ExecutorRun, ExplicitTermination, FoldedInbound, FunctionDefinition, LiveInboundSource,
+    LlmCallFailed, LlmCallLog, LlmClient, LlmExchange, LlmExchangeLog, OutputTextEvent,
+    OutputTextSink, PartialTextEvent, PartialTextGate, PartialTextHook, PromotionGate,
+    ProviderToolHistory, SkillEngine, StoppedAtGatedTool, ToolCall, ToolDispatcher, WorkHandoff,
     SYSTEM_SEGMENT_BREAK,
 };
 pub use heartbeat::HeartbeatConfig;
