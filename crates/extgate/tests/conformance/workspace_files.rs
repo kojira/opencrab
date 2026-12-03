@@ -122,8 +122,8 @@ async fn wait_outbox_empty(outbox: &std::path::Path) {
 }
 
 /// Marked array field becomes descriptors (copy under the outbox with matching size/sha),
-/// unmarked and undeclared fields pass through, speech_meta records names, deliveries stays
-/// `{text}`, and an `ok` response removes the outbox copies.
+/// unmarked and undeclared fields pass through, speech_meta records names, deliveries keeps the
+/// text, and an `ok` response removes the outbox copies.
 #[tokio::test]
 async fn workspace_file_utterance_rewrites_marked_field_and_cleans_up_on_ok() {
     let mut f = file_fixture(true).await;
@@ -194,7 +194,14 @@ async fn workspace_file_utterance_rewrites_marked_field_and_cleans_up_on_ok() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&delivery).unwrap(), json!({"text": "here"}));
+    // D-1152a: the delivery also names where the utterance was said (for a delivery note).
+    assert_eq!(
+        serde_json::from_str::<Value>(&delivery).unwrap(),
+        json!({
+            "text": "here",
+            "said_in": {"agent_id": "agent-1", "session_id": f.session_id, "operation": "post_with_files"}
+        })
+    );
     let logs = {
         let conn = f.h.state.db.lock().unwrap();
         opencrab_db::queries::list_session_logs_by_session(&conn, &f.session_id).unwrap()

@@ -4,7 +4,9 @@ use tokio::sync::oneshot;
 
 use super::activity::emit_turn_failed;
 use crate::close::close_live;
-use crate::delivery::{mark_delivered, mark_failed, mark_indeterminate};
+use crate::delivery::{
+    mark_delivered, mark_failed, mark_indeterminate, record_delivery_note, DeliveryNote,
+};
 use crate::error::ErrorCode;
 use crate::operation_calls::terminalize_call;
 use crate::outbound_files::remove_staged_files;
@@ -132,9 +134,6 @@ pub(crate) async fn handle_response(
             binding_id,
             reply_target,
             staged_files,
-            agent_id,
-            session_id,
-            operation,
         } => {
             // Any response is terminal for the outbox copies: the gateway has
             // finished reading them (ok/err) or the connection is closing.
@@ -152,7 +151,7 @@ pub(crate) async fn handle_response(
             )
             .await;
             if rejected && result.is_ok() {
-                record_delivery_failed(state, &agent_id, &session_id, &operation);
+                record_delivery_failed(state, &delivery_id);
             }
             result
         }
@@ -172,19 +171,10 @@ pub(crate) async fn handle_response(
 /// D-1148: the gateway refused an utterance (nothing was published). Recorded as a system note in
 /// the session so the agent sees in its next turn that what it said did not go out; before this
 /// the agent only saw its own speech row and believed it had posted (a week of refused posts).
-fn record_delivery_failed(state: &ExtgateState, agent_id: &str, session_id: &str, operation: &str) {
-    let note = opencrab_core::history::Event::System {
-        content: serde_json::json!({"type": "delivery_failed", "operation": operation}).to_string(),
-        speaker_id: None,
-        metadata: None,
-    };
+fn record_delivery_failed(state: &ExtgateState, delivery_id: &str) {
     match state.db.lock() {
-        Ok(conn) => {
-            if let Err(e) = opencrab_core::history::record(&conn, agent_id, session_id, &note) {
-                tracing::error!(%session_id, "delivery_failed note failed: {e}");
-            }
-        }
-        Err(_) => tracing::error!(%session_id, "delivery_failed note: db lock failed"),
+        Ok(conn) => record_delivery_note(&conn, delivery_id, DeliveryNote::Failed),
+        Err(_) => tracing::error!(%delivery_id, "delivery_failed note: db lock failed"),
     }
 }
 

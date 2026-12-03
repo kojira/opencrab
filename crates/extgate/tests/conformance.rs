@@ -25,3 +25,4 @@ include!("conformance/provisional.rs");
 include!("conformance/no_implicit_reply.rs");
 include!("conformance/interrupt.rs");
 include!("conformance/session_keys.rs");
+include!("conformance/delivery_notes.rs");
