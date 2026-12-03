@@ -193,11 +193,13 @@ fn prompt_instructs_consolidating_to_three_when_more_than_three() {
     let sp = build_system_prompt(&plan_for(&state));
     for needle in [
         "三つへの統合（いま 5 件 / 三つより多い）",
-        "このランで**ちょうど三つ**にまとめてください",
+        "**このランで必ずちょうど三つにまとめます。**",
+        "何も変えずに終えないでください",
         "`update_memory_core` でそれぞれを新しい信条に書き直します",
         "**ほかの核の short_id（例 m3）**",
-        "残りの核はすべて `retract_memory_core` で取り消します",
-        "retract_memory_core をまとめて何件も呼んでください",
+        "残りの核をすべて `retract_memory_core` で取り消します",
+        "取り消す核の数だけ retract_memory_core を同時に呼んでください**（2 件なら 2 個の呼び出し",
+        "済んだ update と retract は残り、次のランで続きから進みます",
     ] {
         assert!(sp.contains(needle), "system prompt must contain: {needle}");
     }
