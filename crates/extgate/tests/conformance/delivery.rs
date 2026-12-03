@@ -231,6 +231,18 @@ async fn startup_recover_stale_sending() {
             .unwrap();
         assert_eq!(st, "indeterminate");
         assert_eq!(err, "stale sending recovered after restart");
+        // D-1152a: the agent's session is told it is unknown whether the utterance arrived (a row
+        // from before the session was recorded with the delivery uses its gateway session).
+        let notes: Vec<String> = opencrab_db::queries::list_session_logs_by_session(&conn, "a")
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.log_type == "system")
+            .map(|l| l.content)
+            .collect();
+        assert_eq!(notes, vec![json!({"type": "delivery_indeterminate"}).to_string()]);
+        recover_stale_deliveries(&mut conn, 100).unwrap();
+        let again = opencrab_db::queries::list_session_logs_by_session(&conn, "a").unwrap();
+        assert_eq!(again.len(), 1, "a second recovery adds nothing");
     }
 }
 

@@ -338,7 +338,9 @@ async fn invoke_utterance_checked(
     let now = now_nanos();
     // deliveries.payload_json は `{"text": ...}` 形が CHECK 制約（say と共用のテーブル）。発話本文を
     // 載せる（wire への invoke は別途 invoke_frame で原 payload を送る・二重には持たない）。
-    let delivery_payload = serde_json::json!({ "text": speech_body }).to_string();
+    // D-1152a: it also names where the utterance was said, for a later note about its delivery.
+    let delivery_payload =
+        crate::delivery::delivery_payload(speech_body, agent_id, session_id, utterance_kind);
     // 発話本文の関係注記用 metadata（C6: レンダリングは本文＋関係注記のみ）。
     let mut speech_meta = serde_json::Map::new();
     speech_meta.insert(
@@ -412,9 +414,6 @@ async fn invoke_utterance_checked(
                 binding_id: binding_id.to_string(),
                 reply_target: reply_target_origin.map(str::to_string),
                 staged_files: staged.release(),
-                agent_id: agent_id.to_string(),
-                session_id: session_id.to_string(),
-                operation: utterance_kind.to_string(),
             },
         );
     }

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use opencrab_actions::{AgentRuntime, ModelAdministration};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 use tokio::io::BufReader;
 use tokio::net::UnixListener;
 
@@ -75,15 +75,24 @@ pub fn recover_stale_deliveries(conn: &mut Connection, now: i64) -> Result<(), G
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| GateError::store())?;
-    tx.execute(
-        "UPDATE deliveries
-         SET state = 'indeterminate',
-             error = 'stale sending recovered after restart',
-             updated_at = ?1
-         WHERE state = 'sending'",
-        params![now],
-    )
-    .map_err(|_| GateError::store())?;
+    let stale: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT delivery_id FROM deliveries WHERE state = 'sending'")
+            .map_err(|_| GateError::store())?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|_| GateError::store())?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|_| GateError::store())?
+    };
+    for delivery_id in &stale {
+        crate::delivery::settle_indeterminate(
+            &tx,
+            delivery_id,
+            "stale sending recovered after restart",
+            now,
+        )?;
+    }
     tx.commit().map_err(|_| GateError::store())?;
     Ok(())
 }

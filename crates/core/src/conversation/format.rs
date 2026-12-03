@@ -282,6 +282,18 @@ pub fn format_single_log_with_echo(
                             "[delivery_failed]{ts}:\n直前の発言（{operation}）は相手に届かなかった（gateway が受け付けなかった）。投稿されていない"
                         );
                     }
+                    // D-1152a: the connection to the gateway broke before it answered.
+                    // A row recorded before deliveries named their operation has none.
+                    if kind == "delivery_indeterminate" {
+                        let operation = value
+                            .get("operation")
+                            .and_then(|v| v.as_str())
+                            .map(|op| format!("（{op}）"))
+                            .unwrap_or_default();
+                        return format!(
+                            "[delivery_indeterminate]{ts}:\n直前の発言{operation}が相手に届いたかは不明（gateway との接続が切れた）。確かめて、必要なら送り直す"
+                        );
+                    }
                     if kind == "turn_failed" {
                         let model = value.get("model").and_then(|v| v.as_str()).unwrap_or("?");
                         let detail = value.get("detail").and_then(|v| v.as_str()).unwrap_or("");

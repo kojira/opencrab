@@ -658,4 +658,33 @@ mod render_refs_tests {
             "[delivery_cut: 直前の発言は相手に届く前に中止された]"
         );
     }
+
+    /// D-1152a: a `delivery_indeterminate` note tells the agent it is unknown whether its
+    /// utterance arrived, and to check and resend if needed.
+    #[test]
+    fn delivery_indeterminate_renders_as_unknown_delivery() {
+        let note = |content: &str| SessionLogRow {
+            id: Some(6),
+            agent_id: "me".into(),
+            session_id: "s".into(),
+            log_type: "system".into(),
+            content: content.into(),
+            speaker_id: None,
+            turn_number: None,
+            metadata_json: None,
+            created_at: None,
+        };
+        assert_eq!(
+            format_single_log_with_echo(
+                &note(r#"{"type":"delivery_indeterminate","operation":"reply"}"#),
+                None,
+                None
+            ),
+            "[delivery_indeterminate]:\n直前の発言（reply）が相手に届いたかは不明（gateway との接続が切れた）。確かめて、必要なら送り直す"
+        );
+        assert_eq!(
+            format_single_log_with_echo(&note(r#"{"type":"delivery_indeterminate"}"#), None, None),
+            "[delivery_indeterminate]:\n直前の発言が相手に届いたかは不明（gateway との接続が切れた）。確かめて、必要なら送り直す"
+        );
+    }
 }
