@@ -150,6 +150,14 @@ const SLOW_OP: &str = r#"{"name":"slow_op","description":"a slow gateway operati
  "authorization":{"allowed_callers":["owner"]},"dispatch":"inline",
  "sub_engine":"not_exposed","sharing":"agent_bound","effect":"state_change"}"#;
 
+/// An utterance operation (a like), answered at once.
+const LIKE_OP: &str = r#"{"name":"like","description":"like a message",
+ "input_schema":{"type":"object","properties":{"target":{"type":"string"}}},
+ "output_schema":null,"callback_schema":null,
+ "authorization":{"allowed_callers":["co_agent","guest","owner","trusted"]},
+ "dispatch":"utterance","sub_engine":"not_exposed","sharing":"conversation_bound",
+ "effect":"utterance"}"#;
+
 impl Harness {
     pub(super) async fn start(rules: Vec<Rule>) -> Self {
         let state = crate::test_app_state();
@@ -247,6 +255,9 @@ impl Harness {
                 let id = frame["id"].clone();
                 match frame["m"].as_str() {
                     Some("say") => write(&gate_writer, &json!({"id": id, "m": "ok"})).await,
+                    Some("invoke") if frame["effect"] == "utterance" => {
+                        write(&gate_writer, &json!({"id": id, "m": "ok"})).await
+                    }
                     Some("invoke") => {
                         let (tx, rx) = oneshot::channel::<()>();
                         invoke_holds.lock().unwrap().push(tx);
@@ -261,7 +272,7 @@ impl Harness {
                 }
             }
         });
-        let ops: Value = serde_json::from_str(&format!("[{SLOW_OP}]")).unwrap();
+        let ops: Value = serde_json::from_str(&format!("[{LIKE_OP},{SLOW_OP}]")).unwrap();
         h.send(json!({
             "id": "h1", "m": "hello", "protocol": 3, "operation_protocol": 1,
             "final_delivery": "automatic", "operations": ops,

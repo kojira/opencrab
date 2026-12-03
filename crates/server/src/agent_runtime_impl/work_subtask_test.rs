@@ -339,3 +339,102 @@ async fn a_later_turn_steers_the_running_work_subtask() {
         "the steer reaches the next LLM step"
     );
 }
+
+/// D-1151b (a): the work subtask is the agent itself and speaks directly. Its `like` is
+/// delivered once to the gateway and lands as one speech row in the main session, through the
+/// same path a main-turn utterance takes; none of the subtask's tool rows reach main.
+#[tokio::test]
+async fn work_subtask_utterance_is_delivered_once_and_recorded_in_main() {
+    let h = Harness::start(vec![
+        owner_turn(),
+        rule(
+            |r| is_work(r) && after_result(r, "c1"),
+            |_| tool_call("c2", "like", json!({"target": "o1"})),
+        ),
+        rule(
+            |r| is_work(r) && after_result(r, "c2"),
+            |_| opencrab_llm::message::Message::assistant("WORK-CONCLUSION\nNO_REPLY"),
+        ),
+        completion_turn(),
+    ])
+    .await;
+    h.said("o1", "owner-1", true, "OWNER-ASK").await;
+    h.wait("the slow op is invoked", || {
+        !h.frames_where(|f| f["m"] == "invoke").is_empty()
+    })
+    .await;
+    h.release_invoke();
+    h.wait("the final answer", || {
+        h.says().contains(&"FINAL-ANSWER".to_string())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let likes = h.frames_where(|f| f["m"] == "invoke" && f["operation"] == "like");
+    assert_eq!(likes.len(), 1, "the like is delivered once: {likes:?}");
+    assert_eq!(likes[0]["payload"]["target"], "o1");
+
+    let main = h.main_session();
+    let like_rows: Vec<_> = h
+        .rows(&main)
+        .into_iter()
+        .filter(|row| {
+            row.log_type == "speech"
+                && row.metadata_json.as_deref().is_some_and(|m| {
+                    serde_json::from_str::<serde_json::Value>(m).unwrap()["utterance_kind"]
+                        == "like"
+                })
+        })
+        .collect();
+    assert_eq!(like_rows.len(), 1, "one speech row for the like in main");
+    let labels = h.row_labels(&main);
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "tool_call" || l == "tool_result"),
+        "no tool row of the subtask in main: {labels:#?}"
+    );
+    let sub = h.sub_sessions(&main)[0].clone();
+    assert!(
+        h.rows(&sub).iter().all(|r| r.log_type != "speech"
+            || !r
+                .metadata_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("utterance_kind")),
+        "the like is recorded in main, not in the sub-session"
+    );
+}
+
+/// D-1151b (b): the work subtask has the same tools as the main turn, utterance tools included.
+#[tokio::test]
+async fn work_subtask_has_the_main_turn_utterance_tools() {
+    let h = Harness::start(vec![owner_turn(), work_concludes(), completion_turn()]).await;
+    h.said("o1", "owner-1", true, "OWNER-ASK").await;
+    h.wait("the slow op is invoked", || {
+        !h.frames_where(|f| f["m"] == "invoke").is_empty()
+    })
+    .await;
+    h.release_invoke();
+    h.wait("the work's first LLM step", || {
+        !h.requests_where(is_work).is_empty()
+    })
+    .await;
+    let names = |r: &opencrab_llm::message::ChatRequest| -> Vec<String> {
+        r.functions
+            .iter()
+            .flatten()
+            .map(|f| f.name.clone())
+            .collect()
+    };
+    let main = names(&h.requests_where(|r| !is_work(r) && history(r).contains("OWNER-ASK"))[0]);
+    let work = names(&h.requests_where(is_work)[0]);
+    assert!(main.contains(&"like".to_string()), "{main:?}");
+    assert!(work.contains(&"like".to_string()), "{work:?}");
+    for name in &main {
+        assert!(
+            work.contains(name),
+            "{name} is missing in the work subtask: {work:?}"
+        );
+    }
+}
