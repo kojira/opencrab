@@ -1,9 +1,11 @@
 //! The tool calls of one generation (D-1151).
 //!
-//! A main turn (a run with a [`crate::ToolDispatcher`]) never runs a tool itself. When a
-//! generation contains any non-utterance call, the utterance calls run here (they are the main
-//! conversation's speech) and the rest of the turn is handed to ONE background work subtask that
-//! continues it ([`crate::ToolDispatcher::hand_off`]). The main turn then ends.
+//! A main turn (a run with a [`crate::ToolDispatcher`]) runs utterances and main-turn tools
+//! (D-1151c: [`crate::ActionExecutor::main_turn_tool_names`] — own records, workspace reads,
+//! subtask control) itself and keeps looping. At the first other call of a generation, the
+//! utterances and the main-turn calls before it run here, and that call with everything after it
+//! is handed to ONE background work subtask that continues the turn
+//! ([`crate::ToolDispatcher::hand_off`]). The main turn then ends.
 //!
 //! A run without a dispatcher (a work subtask itself, or a run that has no completion path) runs
 //! its tools in order and feeds the results back to the next LLM call.
@@ -70,13 +72,16 @@ impl SkillEngine {
             .iter()
             .filter(|tc| !self.is_utterance_tool(&tc.function.name))
             .collect();
+        // D-1151c: the first call that is not a main-turn tool starts the work hand-off.
+        let handoff_at = self.tool_dispatcher.as_ref().and_then(|_| {
+            let main_turn = self.executor.main_turn_tool_names();
+            persisted
+                .iter()
+                .position(|tc| !main_turn.contains(&tc.function.name))
+        });
         // D-1151 / D-1085 §12: a provisional run never starts work (that would hand off before
         // the said is committed); it stops here and the normal turn hands off.
-        if let (Some(_), Some((gate, _)), false) = (
-            &self.tool_dispatcher,
-            &self.promotion_gate,
-            persisted.is_empty(),
-        ) {
+        if let (Some((gate, _)), Some(_)) = (&self.promotion_gate, handoff_at) {
             gate.abort();
             return Err(crate::engine::StoppedAtGatedTool.into());
         }
@@ -104,14 +109,21 @@ impl SkillEngine {
         apply_turn_budget(&mut st.governor, &mut st.ledger, &mut st.messages, 0)?;
 
         // D-1151: a main turn hands the rest of its work to one work subtask.
-        if let (Some(dispatcher), false) = (&self.tool_dispatcher, persisted.is_empty()) {
-            let utterances: Vec<ToolCall> = tool_calls
+        if let (Some(dispatcher), Some(at)) = (&self.tool_dispatcher, handoff_at) {
+            let (in_main, pending) = persisted.split_at(at);
+            // The main-turn calls before the hand-off are main's own tool rows. The generation's
+            // text is not theirs: it is delivered as this turn's reply below.
+            self.notify_tool_calls("", in_main);
+            let main_ids: Vec<&str> = in_main.iter().map(|tc| tc.id.as_str()).collect();
+            let run_here: Vec<ToolCall> = tool_calls
                 .iter()
-                .filter(|tc| self.is_utterance_tool(&tc.function.name))
+                .filter(|tc| {
+                    self.is_utterance_tool(&tc.function.name) || main_ids.contains(&tc.id.as_str())
+                })
                 .cloned()
                 .collect();
-            self.run_tools(st, &utterances).await?;
-            let pending: Vec<ToolCall> = persisted.into_iter().cloned().collect();
+            self.run_tools(st, &run_here).await?;
+            let pending: Vec<ToolCall> = pending.iter().map(|tc| (*tc).clone()).collect();
             st.total_tool_calls += pending.len();
             let outcome = dispatcher.hand_off(WorkHandoff {
                 messages: st.messages.clone(),
@@ -133,19 +145,13 @@ impl SkillEngine {
             return Ok(Some(st.finish(response, false, None)));
         }
 
-        // Notify on_tool_call callbacks.
-        if !persisted.is_empty() && !self.on_tool_call.is_empty() {
-            let calls_json = serde_json::to_string(&persisted).unwrap_or_default();
-            // 配送済み holding は本文を渡さない（配送側が保存済み・二重保存回避）。
-            let assistant_content = if holding_delivered {
-                String::new()
-            } else {
-                content.clone().unwrap_or_default()
-            };
-            for cb in &self.on_tool_call {
-                cb(assistant_content.clone(), calls_json.clone());
-            }
-        }
+        // 配送済み holding は本文を渡さない（配送側が保存済み・二重保存回避）。
+        let assistant_content = if holding_delivered {
+            String::new()
+        } else {
+            content.clone().unwrap_or_default()
+        };
+        self.notify_tool_calls(&assistant_content, &persisted);
         self.run_tools(st, &tool_calls).await?;
 
         // 発話クラスのみで明示終了されていない生成に本文もある場合、次イテレーション前に途中発話
@@ -163,6 +169,17 @@ impl SkillEngine {
             }
         }
         Ok(None)
+    }
+
+    /// Notifies the on_tool_call callbacks of the generation's recorded calls (none: no row).
+    fn notify_tool_calls(&self, assistant_content: &str, calls: &[&ToolCall]) {
+        if calls.is_empty() || self.on_tool_call.is_empty() {
+            return;
+        }
+        let calls_json = serde_json::to_string(calls).unwrap_or_default();
+        for cb in &self.on_tool_call {
+            cb(assistant_content.to_string(), calls_json.clone());
+        }
     }
 
     /// Runs `calls` in order and seats each result in the run's view.

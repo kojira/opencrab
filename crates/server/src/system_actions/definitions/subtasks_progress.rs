@@ -14,7 +14,7 @@
 fn spawn_subtask_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "spawn_subtask".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "バックグラウンドでサブタスクを起動します。LLMエンジンがサブエンジンとして非同期実行し、完了後にメインエンジンを自動的に再呼び出しします。複雑な長時間処理（画像生成・コード実装・調査など）に使用してください。".to_string(),
                 parameters: json!({
                     "type": "object",
@@ -40,7 +40,7 @@ fn spawn_subtask_definition() -> GatewayActionDef {
 fn cancel_subtask_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "cancel_subtask".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "実行中のサブタスクをキャンセルします。キャンセルできるのは自分のセッションが親のサブタスクのみ（owner は制限なし）。".to_string(),
                 parameters: json!({
                     "type": "object",
@@ -58,7 +58,7 @@ fn cancel_subtask_definition() -> GatewayActionDef {
 fn steer_subtask_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "steer_subtask".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "走行中のサブタスクを止めずに追加の指示（steer）を送ります。指示はサブタスクの次の反復の合間に読まれ、以後の判断へ反映されます。送れるのは自分のセッションが親のサブタスクのみ（owner は制限なし）。ツールを使う作業のサブタスク（[sN 開始] と出ているもの）と spawn_subtask のサブに送れます。既に完了/停止したサブへ送った場合はその旨が返ります。".to_string(),
                 parameters: json!({
                     "type": "object",
@@ -85,7 +85,7 @@ fn steer_subtask_definition() -> GatewayActionDef {
 fn report_progress_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "report_progress".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::Allowed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::Allowed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "サブエンジンからメインエンジンへ進捗を報告します。depth >= 1のサブエンジンのみ使用可能。".to_string(),
                 parameters: json!({
                     "type": "object",

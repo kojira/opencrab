@@ -4,7 +4,7 @@
 fn get_my_schedules_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "get_my_schedules".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "自分（呼び出し元エージェント）の定時実行スケジュールを、自分の全セッション分まとめて一覧で読み出す。session_id を渡すとそのセッションのものだけに絞る。応答の current_session_id がいま話しているセッション。各要素: id、session_id（発火するセッション）、session_title（セッション名。無ければ null）、is_current_session、cron_expr（cron 式、@every 形式、または一回だけの予定なら @at <時刻>）、one_shot（一回だけの予定なら true）、timezone、message（発火時に自分へ渡される指示文）、enabled、next_fire_at（次に発火する予定時刻。照会時に anchor と最終発火時刻から算出する UTC の RFC3339 文字列。無効・式が不正・発火済みの一回だけの予定などでは null）、gated / gated_reason（enabled なのに発火しない状態とその理由）、anchor_at / last_fired_at。他のエージェントのスケジュールは読めない。「毎朝 7 時」のような定時実行も「30 分ごと」のような定期（間隔）実行も同じスケジュールで表す（@every 形式が定期実行）。".to_string(),
                 parameters: json!({
                     "type": "object",

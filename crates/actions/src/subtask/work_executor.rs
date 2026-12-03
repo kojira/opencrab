@@ -62,6 +62,10 @@ impl ActionExecutor for WorkExecutor {
         self.inner.utterance_tool_names()
     }
 
+    fn main_turn_tool_names(&self) -> HashSet<String> {
+        self.inner.main_turn_tool_names()
+    }
+
     fn rejects_before_run(&self, name: &str) -> bool {
         self.inner.rejects_before_run(name)
     }

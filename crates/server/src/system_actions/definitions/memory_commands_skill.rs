@@ -65,7 +65,7 @@ fn add_allowed_command_definition() -> GatewayActionDef {
 fn list_allowed_commands_definition() -> GatewayActionDef {
     GatewayActionDef {
                 name: "list_allowed_commands".to_string(),
-                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::Inline, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
+                class: opencrab_gateway::ToolClass { dispatch: opencrab_gateway::DispatchMode::MainTurn, sub_engine: opencrab_gateway::SubEngineAccess::NotExposed, sharing: opencrab_gateway::ToolSharing::AgentBound },
                 description: "execute_shell で実行できる許可コマンドの一覧（実効リスト）を\
                 取得する。設定ファイル由来のものと自分に追加されたものを合わせて返す（#300）。"
                     .to_string(),

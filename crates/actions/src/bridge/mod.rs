@@ -9,8 +9,8 @@ mod subengine;
 pub use event::{ToolEvent, ToolEventSink, ToolEventStatus};
 pub use executor::BridgedExecutor;
 pub use policy::{
-    tool_policy, ToolPolicy, CORE_DISPATCHABLE_ACTIONS, CORE_INLINE_ACTIONS, MCP_TOOL_PREFIX,
-    OWNER_ONLY_ACTIONS, TRUSTED_ONLY_ACTIONS,
+    tool_policy, ToolPolicy, CORE_DISPATCHABLE_ACTIONS, CORE_INLINE_ACTIONS,
+    CORE_MAIN_TURN_ACTIONS, MCP_TOOL_PREFIX, OWNER_ONLY_ACTIONS, TRUSTED_ONLY_ACTIONS,
 };
 pub use rejection::REJECTION_CODE_PREFIX;
 pub use subengine::SubEngineGatewayActions;

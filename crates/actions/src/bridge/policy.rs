@@ -9,8 +9,8 @@
 /// 名前」ではないのでここへ残す。`BridgedExecutor` はこの 2 定数から `dispatch` を合成し、
 /// gateway / MCP の属性と 1 つの索引にまとめる。
 ///
-/// **fail-closed**: `ActionDispatcher::new()` の全アクション名がこの集合か
-/// [`CORE_DISPATCHABLE_ACTIONS`] のどちらか一方に属することを
+/// **fail-closed**: `ActionDispatcher::new()` の全アクション名がこの集合・
+/// [`CORE_MAIN_TURN_ACTIONS`]・[`CORE_DISPATCHABLE_ACTIONS`] のどれか 1 つに属することを
 /// `core_actions_are_classified_for_dispatch`（`crates/actions/src/subtask.rs`）が
 /// 検査する。新しい core アクションを登録したら、どちらかへ入れない限りテストが落ちる。
 pub const CORE_INLINE_ACTIONS: &[&str] = &[
@@ -37,24 +37,10 @@ pub const CORE_INLINE_ACTIONS: &[&str] = &[
     // (4) 台帳の状態: contract / progress / close が同ターンに効かないと、以後の
     //     `get_task` と食い違う（「更新したのに古い契約が見える」）。
     "update_task_contract",
-    "record_task_progress",
     "close_task",
-    // (5) 純粋な読み取り（即答すべきもの）。dispatch すると質問 1 つが 2 ターン
-    //     2 メッセージに割れるだけ。記憶想起フローは 2 段連鎖なので特に致命的。
-    "get_system_info",
-    "ws_read",
-    "ws_list",
     // 画像を見る（D-1060）。結果の画像は次の LLM 呼び出しで見るので同ターンが必須。
     "view_image",
-    "read_skill",
-    "browse_memory_index",
-    "search_memory_index",
-    "retrieve_memory_nodes",
-    "search_my_history",
-    // 記憶の単位（宣言）の読み取り 2 つ（#379）。地図/範囲読みは即答すべき純読み取りで、
-    // 結果を見て次の範囲や宣言を同ターンで決める。dispatch すると 2 ターンに割れるだけ。
-    "survey_my_history",
-    "read_my_history",
+    // (5) 純粋な読み取り。
     "get_task",
     "analyze_llm_usage",
     "recall_model_experiences",
@@ -86,6 +72,25 @@ pub const CORE_INLINE_ACTIONS: &[&str] = &[
     "record_memory_core",
     "update_memory_core",
     "retract_memory_core",
+];
+
+/// D-1151c: core actions that run in the main turn itself (`DispatchMode::MainTurn`), instead
+/// of starting a work subtask: OpenCrab-internal reads of the agent's own records, memory,
+/// skills and system info, workspace reads, and the task-ledger progress note. Reading a
+/// finished subtask's conversation or an offloaded result must not need yet another subtask.
+/// Permissions are checked with the turn's caller as for any tool.
+pub const CORE_MAIN_TURN_ACTIONS: &[&str] = &[
+    "read_my_history",
+    "search_my_history",
+    "survey_my_history",
+    "search_memory_index",
+    "retrieve_memory_nodes",
+    "browse_memory_index",
+    "read_skill",
+    "get_system_info",
+    "ws_read",
+    "ws_list",
+    "record_task_progress",
 ];
 
 /// core アクションのうち、**意図的に dispatch を許す**もの。

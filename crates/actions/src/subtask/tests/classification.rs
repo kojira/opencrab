@@ -26,21 +26,30 @@
         );
 
         for name in &names {
-            let inline = crate::bridge::CORE_INLINE_ACTIONS.contains(&name.as_str());
-            let dispatchable = crate::bridge::CORE_DISPATCHABLE_ACTIONS.contains(&name.as_str());
+            let classes = [
+                crate::bridge::CORE_INLINE_ACTIONS,
+                crate::bridge::CORE_MAIN_TURN_ACTIONS,
+                crate::bridge::CORE_DISPATCHABLE_ACTIONS,
+            ]
+            .iter()
+            .filter(|set| set.contains(&name.as_str()))
+            .count();
             assert!(
-                inline ^ dispatchable,
+                classes == 1,
                 "core アクション {name} が未分類（または両方に居る）。\
-                 新しいアクションを登録したら CORE_INLINE_ACTIONS か \
-                 CORE_DISPATCHABLE_ACTIONS のどちらかへ入れること（判定基準は \
+                 新しいアクションを登録したら CORE_INLINE_ACTIONS / CORE_MAIN_TURN_ACTIONS / \
+                 CORE_DISPATCHABLE_ACTIONS のどれか 1 つへ入れること（判定基準は \
                  default_non_dispatch_tools の doc / docs/DESIGN.md）"
             );
         }
         // 死名検出: 一覧側に実在しない名前を残さない（空振りする分類を防ぐ）。
-        for name in crate::bridge::CORE_INLINE_ACTIONS {
+        for name in crate::bridge::CORE_INLINE_ACTIONS
+            .iter()
+            .chain(crate::bridge::CORE_MAIN_TURN_ACTIONS)
+        {
             assert!(
                 names.contains(&(*name).to_string()),
-                "CORE_INLINE_ACTIONS の {name} が ActionDispatcher に無い（死名）"
+                "CORE_INLINE_ACTIONS / CORE_MAIN_TURN_ACTIONS の {name} が ActionDispatcher に無い（死名）"
             );
         }
         for name in crate::bridge::CORE_DISPATCHABLE_ACTIONS {
@@ -52,13 +61,17 @@
         assert_eq!(
             names.len(),
             crate::bridge::CORE_INLINE_ACTIONS.len()
+                + crate::bridge::CORE_MAIN_TURN_ACTIONS.len()
                 + crate::bridge::CORE_DISPATCHABLE_ACTIONS.len(),
             "分類の総数が登録アクション数と一致しない"
         );
 
         // 分類が実際に効いている（除外集合へ反映されている）。
         let non_dispatch = default_non_dispatch_tools();
-        for name in crate::bridge::CORE_INLINE_ACTIONS {
+        for name in crate::bridge::CORE_INLINE_ACTIONS
+            .iter()
+            .chain(crate::bridge::CORE_MAIN_TURN_ACTIONS)
+        {
             assert!(
                 non_dispatch.contains(*name),
                 "{name} は inline 分類なのに dispatch されてしまう"

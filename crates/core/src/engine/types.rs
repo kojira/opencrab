@@ -104,6 +104,12 @@ pub trait ActionExecutor: Send + Sync {
         std::collections::HashSet::new()
     }
 
+    /// D-1151c: tools that run in the main turn itself instead of starting a work subtask
+    /// (`GatewayActionDef.class.dispatch == MainTurn`). Default: none.
+    fn main_turn_tool_names(&self) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
     /// この run で、実行前のゲート（caller の権限など）により拒否されるツールか。既定は `false`。
     ///
     /// 拒否されるツールは背景 subtask 化しない（dispatcher が `should_dispatch` で参照する）。
@@ -147,9 +153,10 @@ pub struct DispatchOutcome {
     pub label: String,
 }
 
-/// D-1151: the main turn never runs a tool itself. When a generation of a main turn contains
-/// any non-utterance tool call, the engine runs the utterance calls of that generation, then
-/// hands the rest of the turn to [`ToolDispatcher::hand_off`] and ends the turn.
+/// D-1151: when a generation of a main turn contains a tool call that is neither an utterance
+/// nor a main-turn tool ([`ActionExecutor::main_turn_tool_names`], D-1151c), the engine runs the
+/// utterance calls of that generation, then hands the rest of the turn to
+/// [`ToolDispatcher::hand_off`] and ends the turn.
 ///
 /// `SkillEngine` は `opencrab-actions` に依存できないため、フックの trait を core に置き、
 /// 実装（registry / sink を保持する `SubtaskToolDispatcher`）は actions 側に置く。

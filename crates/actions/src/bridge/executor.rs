@@ -10,7 +10,7 @@ use crate::traits::{ActionContext, ActionResult as ActionsActionResult};
 use super::{
     is_rejection, tool_policy, EffectiveToolDefinition, ExecutorRuntimeState, ToolEvent,
     ToolEventSink, ToolEventStatus, ToolSlot, CORE_DISPATCHABLE_ACTIONS, CORE_INLINE_ACTIONS,
-    MAX_DEPTH, MCP_TOOL_PREFIX, REJECTION_CODE_PREFIX,
+    CORE_MAIN_TURN_ACTIONS, MAX_DEPTH, MCP_TOOL_PREFIX, REJECTION_CODE_PREFIX,
 };
 
 pub struct BridgedExecutor {
@@ -26,17 +26,10 @@ pub struct BridgedExecutor {
     /// `gateway_call_context` が `GatewayCallContext.reply_target` に載せ、宛先引数を
     /// 省略したツール呼び出しのフォールバックにする。既定 `None`。
     reply_target: Option<String>,
-    /// この run で使えるツール名の許可リスト（#368）。`Some` のとき、可視性
-    /// （`list_tools`）と実行（`dispatch_inner`）の**両方**を、ここに載る名前だけに絞る。
-    /// caller/depth ゲート（`tool_policy` / `policy_allows`）は弱めず、その**上に重ねる**
-    /// 追加の deny-by-default。
-    ///
-    /// **全スロット（dispatcher / gateway own / MCP）に効く**のが要点。3 スロットとも
-    /// 可視は `list_tools`、実行は `dispatch_inner` を通るので、この 1 箇所で覆える
-    /// （スロット個別のフィルタを別々に足す必要がない）。
-    ///
-    /// 既定 `None`（無制限 = 従来挙動）。対話ターン・heartbeat・subtask は `None` の
-    /// ままで一切変わらない。sleep 整理ラン（`memory_organize`）だけが `Some` を渡す。
+    /// この run で使えるツール名の許可リスト（#368）。`Some` のとき、全スロット
+    /// （dispatcher / gateway own / MCP）の可視性（`list_tools`）と実行（`dispatch_inner`）の
+    /// **両方**を、ここに載る名前だけに絞る（caller/depth ゲートの上に重ねる deny-by-default）。
+    /// 既定 `None`（無制限）。sleep 整理ラン（`memory_organize`）だけが `Some` を渡す。
     tool_allowlist: Option<std::collections::HashSet<String>>,
     /// 名前 → `ToolClass` の索引（分類の権威）。
     ///
@@ -99,6 +92,10 @@ impl BridgedExecutor {
         for name in CORE_DISPATCHABLE_ACTIONS {
             index.insert((*name).to_string(), synth(DispatchMode::Dispatchable));
         }
+        // D-1151c: core reads and `describe_tools` (synthesized here) run in the main turn.
+        for name in CORE_MAIN_TURN_ACTIONS.iter().chain(&["describe_tools"]) {
+            index.insert((*name).to_string(), synth(DispatchMode::MainTurn));
+        }
         if let Some(ref gw) = self.gateway_actions {
             for def in gw.definitions() {
                 index.insert(def.name, def.class);
@@ -110,6 +107,17 @@ impl BridgedExecutor {
             }
         }
         self.tool_class_index = index;
+    }
+
+    fn names_of_class(
+        &self,
+        dispatch: opencrab_gateway::DispatchMode,
+    ) -> std::collections::HashSet<String> {
+        self.tool_class_index
+            .iter()
+            .filter(|(_, class)| class.dispatch == dispatch)
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// depth>=1 の sub-engine から遮断すべきか。規則は [`super::subengine::sub_engine_may_use`]
@@ -745,21 +753,13 @@ impl ActionExecutor for BridgedExecutor {
         tools
     }
 
-    /// 非同期化しないツール名（inline 実行のまま）。
-    ///
-    /// 索引から `dispatch == Inline` の名前を集め、[`crate::subtask::default_non_dispatch_tools`]
-    /// （制御ツール ＋ core inline）と合わせて返す。gateway / MCP を注入していない executor
-    /// でも制御ツールと core は必ず inline に残る（`default_non_dispatch_tools` が保証）。
+    /// 非同期化しないツール名: 索引の `dispatch != Dispatchable`（Inline / Utterance / MainTurn）
+    /// と [`crate::subtask::default_non_dispatch_tools`]（制御ツール ＋ core 分類）。
     fn inline_tool_names(&self) -> std::collections::HashSet<String> {
         use opencrab_gateway::DispatchMode;
         let mut set = crate::subtask::default_non_dispatch_tools();
         for (name, class) in &self.tool_class_index {
-            // Inline も Utterance も背景 subtask 化しない（should_dispatch=false）。Utterance は
-            // inline 経路に載せつつ engine が `is_utterance` で撃ちっぱなし配送へ分岐する。
-            if matches!(
-                class.dispatch,
-                DispatchMode::Inline | DispatchMode::Utterance
-            ) {
+            if class.dispatch != DispatchMode::Dispatchable {
                 set.insert(name.clone());
             }
         }
@@ -773,12 +773,12 @@ impl ActionExecutor for BridgedExecutor {
     /// 発話クラス（撃ちっぱなし・§3.3.1 C4）のツール名集合。索引から
     /// `dispatch == Utterance` を集める。照会/道具クラスとはここで分離する。
     fn utterance_tool_names(&self) -> std::collections::HashSet<String> {
-        use opencrab_gateway::DispatchMode;
-        self.tool_class_index
-            .iter()
-            .filter(|(_, class)| class.dispatch == DispatchMode::Utterance)
-            .map(|(name, _)| name.clone())
-            .collect()
+        self.names_of_class(opencrab_gateway::DispatchMode::Utterance)
+    }
+
+    /// D-1151c: the tools that run in the main turn itself (`dispatch == MainTurn`).
+    fn main_turn_tool_names(&self) -> std::collections::HashSet<String> {
+        self.names_of_class(opencrab_gateway::DispatchMode::MainTurn)
     }
 }
 

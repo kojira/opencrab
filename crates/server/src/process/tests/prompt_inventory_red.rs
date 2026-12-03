@@ -283,8 +283,14 @@ fn async_behavior_section_matches_design() {
 Utterances (say / reply / reaction / repost) are fire-and-forget and return no result, but they
 do not end the turn unless you also write `NO_REPLY`.
 
-Any other tool call (execute_shell, ws_read, memory search, and so on) is not run in this turn.
-As soon as you call one, this turn hands the work to one background work subtask and ends: the
+Reading your own records and memory (read_my_history, search_my_history, survey_my_history,
+memory index tools, read_skill, describe_tools, get_my_schedules, get_system_info,
+list_allowed_commands), reading the workspace (ws_read, ws_list) and controlling subtasks
+(spawn_subtask, steer_subtask, cancel_subtask, report_progress, record_task_progress) run
+immediately in this turn and return their results here.
+
+Any other tool call (execute_shell, ws_write, and so on) is not run in this turn. As soon as you
+call one, this turn hands the work to one background work subtask and ends: the
 subtask continues this same conversation with the same caller, runs the tools, reads the results
 and keeps working until it reaches its conclusion. Say what you want to say before or together
 with that tool call; the subtask is you too and can also speak, reply or like directly. The
