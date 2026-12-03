@@ -166,8 +166,8 @@ pub fn build_agent_context(
          this turn. As soon as you call one, this turn hands the work to one background work \
          subtask and ends: the subtask continues this same conversation with the same caller, \
          runs the tools, reads the results and keeps working until it reaches its conclusion. \
-         Say what you want to say before or together with that tool call; the subtask itself \
-         does not speak. The conversation shows it as `[sN 開始]` (the `eM` in `(eM の作業)` is \
+         Say what you want to say before or together with that tool call; the subtask is you \
+         too and can also speak, reply or like directly. The conversation shows it as `[sN 開始]` (the `eM` in `(eM の作業)` is \
          the message the work is for). Meanwhile other messages get their own turns.\n\
          \n\
          While `sN` is running, do not start the same work again. You can send it more \

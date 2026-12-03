@@ -409,12 +409,14 @@ impl SkillEngine {
         }
     }
 
-    /// 発話クラス（撃ちっぱなし）のツールか（§3.3・第三柱）。dispatcher が権威で、
-    /// 未設定・非発話は `false`（従来ツール）。
+    /// 発話クラス（撃ちっぱなし）のツールか（§3.3・第三柱）。dispatcher か executor（ツール定義の
+    /// 属性）が発話と言うもの。D-1151b: work subtask は dispatcher を持たないが、main と同じ
+    /// executor で同じ発話ツールを持ち、main と同じく発話として扱う（機械行なし・最小 ack）。
     fn is_utterance_tool(&self, name: &str) -> bool {
         self.tool_dispatcher
             .as_ref()
             .is_some_and(|d| d.is_utterance(name))
+            || self.executor.utterance_tool_names().contains(name)
     }
 
     /// Build an ActionResult for a permission denied error.

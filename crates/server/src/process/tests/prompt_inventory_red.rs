@@ -198,8 +198,8 @@ fn rewritten_fact_sentences_are_present() {
             "道具を使う作業は 1 本の work subtask へ渡り main ターンは終わる（事実）",
         ),
         (
-            "the subtask itself does not speak",
-            "work subtask は発話しない（事実）",
+            "the subtask is you too and can also speak, reply or like directly",
+            "work subtask も本人で、直接発話・返信・いいねできる（事実）",
         ),
         (
             "While `sN` is running, do not start the same work again",
@@ -287,9 +287,9 @@ Any other tool call (execute_shell, ws_read, memory search, and so on) is not ru
 As soon as you call one, this turn hands the work to one background work subtask and ends: the
 subtask continues this same conversation with the same caller, runs the tools, reads the results
 and keeps working until it reaches its conclusion. Say what you want to say before or together
-with that tool call; the subtask itself does not speak. The conversation shows it as `[sN 開始]`
-(the `eM` in `(eM の作業)` is the message the work is for). Meanwhile other messages get their
-own turns.
+with that tool call; the subtask is you too and can also speak, reply or like directly. The
+conversation shows it as `[sN 開始]` (the `eM` in `(eM の作業)` is the message the work is for).
+Meanwhile other messages get their own turns.
 
 While `sN` is running, do not start the same work again. You can send it more instructions with
 `steer_subtask(sN, ...)` or stop it with `cancel_subtask(sN)`.

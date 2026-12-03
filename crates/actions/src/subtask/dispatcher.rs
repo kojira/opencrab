@@ -244,11 +244,11 @@ fn work_tool_names(calls: &[ToolCall]) -> String {
 pub fn work_note(subtask_id: &str) -> String {
     format!(
         "[work subtask {subtask_id}] You now continue this work in the background as a work \
-         subtask, with the same caller. The conversation goes on without you; you do not speak \
-         to anyone from here. Finish the work with the tools you need. Your final answer (the \
-         text you end with, followed by NO_REPLY) is what the main conversation receives as \
-         this subtask's completion, and the main conversation then decides what to say. Put the \
-         conclusion there, not the raw tool output."
+         subtask, with the same caller and the same tools. You can still speak, reply and like \
+         directly; those go out to the conversation as usual. Finish the work with the tools \
+         you need. Your final answer (the text you end with, followed by NO_REPLY) is not sent \
+         to anyone: it is what the main conversation receives as this subtask's completion. Put \
+         the conclusion there, not the raw tool output."
     )
 }
 
