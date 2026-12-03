@@ -108,6 +108,22 @@ fn push_unit(
     }
 }
 
+/// 人格の核の数（D-1153 / オーナー定義）。核は互いに違う方向へ引き合う**ちょうど三つ**の信条。
+/// 新しい経験は三つのどれかを書き直すことでだけ核に入る。`record_memory_core` は、既に
+/// この数以上の核があれば記録を拒む（update / retract は従来どおり）。
+pub const MAX_MEMORY_CORES: usize = 3;
+
+/// エージェントの凝縮（核）の件数。
+pub fn count_memory_cores(conn: &Connection, agent_id: &str) -> Result<usize> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM memory_index_nodes
+         WHERE agent_id = ?1 AND node_type = 'meta' AND source_type = 'condensed'",
+        params![agent_id],
+        |row| row.get(0),
+    )?;
+    Ok(n.max(0) as usize)
+}
+
 /// 凝縮の記録結果（呼び出し側の監査・応答に使う）。
 pub struct RecordCoreResult {
     pub node: IndexNodeRow,
@@ -123,6 +139,9 @@ pub struct RecordCoreResult {
 /// short_id）**最低 1 件が解決できること**が必須（根拠 0 件は平均化なので受け付けない / #411 原則3）。
 /// 根拠は keywords_json に short_id の JSON 配列で持ち、id 範囲は元ユニットの min/max を畳む。
 /// 作成後に id で read-back して実在を確認する（#344）。
+///
+/// D-1153: 核は [`MAX_MEMORY_CORES`] 件ちょうど。既にその数以上あれば記録を拒み、既存の核を
+/// `update_memory_core` で書き直すよう伝える（核を記録する経路はここだけ）。
 pub fn record_memory_core(
     conn: &Connection,
     agent_id: &str,
@@ -134,6 +153,12 @@ pub fn record_memory_core(
     let axis = axis.trim();
     if axis.is_empty() {
         anyhow::bail!("軸ラベル（axis）が空です");
+    }
+    let existing = count_memory_cores(conn, agent_id)?;
+    if existing >= MAX_MEMORY_CORES {
+        anyhow::bail!(
+            "人格の核はすでに {existing} 件あります（核はちょうど {MAX_MEMORY_CORES} つ）。新しく刻まず、update_memory_core で既存の核のどれかを書き直してください（3 つより多ければ、3 つを update でまとめて残りを retract_memory_core で取り消します）"
+        );
     }
     let resolved = resolve_unit_sources(conn, agent_id, sources)?;
     if resolved.short_ids.is_empty() {

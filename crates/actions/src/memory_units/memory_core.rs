@@ -18,7 +18,7 @@ impl Action for RecordMemoryCoreAction {
     }
 
     fn description(&self) -> &str {
-        "自分のユニット（宣言した記憶）を俯瞰して見えた『大事なこと』を 1 件、人格の核として刻む。axis（どんな視点か = 軸ラベル）と body（本文）必須。sources には**その原則の根拠になった自分の宣言ユニットの short_id**（例 u42）を最低 1 つ挙げる（根拠の無い凝縮は平均化なので受け付けない）。retract_memory_core で取り消せる。"
+        "自分のユニット（宣言した記憶）を俯瞰して見えた『大事なこと』を 1 件、人格の核として刻む。axis（どんな視点か = 軸ラベル）と body（本文）必須。sources には**その原則の根拠になった自分の宣言ユニットの short_id**（例 u42）を最低 1 つ挙げる（根拠の無い凝縮は平均化なので受け付けない）。retract_memory_core で取り消せる。核はちょうど 3 つで、既に 3 つ以上あれば記録できない（そのときは update_memory_core で既存の核を書き直す）。"
     }
 
     fn parameters(&self) -> serde_json::Value {

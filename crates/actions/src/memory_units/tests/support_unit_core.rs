@@ -266,6 +266,60 @@
         assert_eq!(cores[0].end_log_id, Some(4));
     }
 
+    /// D-1153: the core is exactly three creeds. record_memory_core refuses a 4th core with an
+    /// error that points to update_memory_core; update and retract keep working.
+    #[tokio::test]
+    async fn core_record_refuses_a_fourth_core() {
+        let (_d, ctx) = test_context();
+        let (u1, u2) = seed_two_units(&ctx).await;
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let r = RecordMemoryCoreAction
+                .execute(
+                    &json!({"axis": format!("信条{i}"), "body": "私は…する", "sources": [u1.clone()]}),
+                    &ctx,
+                )
+                .await;
+            assert!(r.success, "core {i} failed: {:?}", r.error);
+            ids.push(r.data.unwrap()["short_id"].as_str().unwrap().to_string());
+        }
+        let fourth = RecordMemoryCoreAction
+            .execute(
+                &json!({"axis": "四つ目", "body": "x", "sources": [u2.clone()]}),
+                &ctx,
+            )
+            .await;
+        assert!(!fourth.success, "a 4th core must be refused");
+        let err = fourth.error.unwrap_or_default();
+        assert!(err.contains("update_memory_core"), "error points to update: {err}");
+        assert!(err.contains("3 つ"), "error states the number: {err}");
+        {
+            let conn = ctx.db.lock().unwrap();
+            let n = opencrab_db::queries::count_memory_cores(&conn, "agent-1").unwrap();
+            assert_eq!(n, 3, "nothing was recorded");
+        }
+        // update still works at the limit.
+        let up = UpdateMemoryCoreAction
+            .execute(
+                &json!({"core_id": ids[0], "axis": "信条0", "body": "書き直した"}),
+                &ctx,
+            )
+            .await;
+        assert!(up.success, "update at the limit: {:?}", up.error);
+        // after a retract there is room again.
+        let rt = RetractMemoryCoreAction
+            .execute(&json!({"core_id": ids[2]}), &ctx)
+            .await;
+        assert!(rt.success);
+        let again = RecordMemoryCoreAction
+            .execute(
+                &json!({"axis": "新しい信条", "body": "y", "sources": [u2]}),
+                &ctx,
+            )
+            .await;
+        assert!(again.success, "room after retract: {:?}", again.error);
+    }
+
     #[tokio::test]
     async fn core_record_rejects_when_no_source_resolves() {
         let (_d, ctx) = test_context();
