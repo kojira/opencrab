@@ -163,60 +163,6 @@ async fn one_completion_turn_follows_the_work_and_replies_once() {
     assert_eq!(h.says(), vec!["見てくるね", "FINAL-ANSWER"]);
 }
 
-/// (c') A long conclusion is offloaded like any tool result; the completion turn sees the
-/// notice, hands its `ws_read` to a new work subtask, and that read succeeds as the owner.
-#[tokio::test]
-async fn long_conclusion_is_offloaded_and_read_by_a_new_owner_work_subtask() {
-    let long = "LONG-LINE with several distinct words 0123456789\n".repeat(2_000);
-    let completion_reads = rule(
-        |r| !is_work(r) && history(r).contains("Tool result withheld"),
-        |r| {
-            let notice = history(r);
-            let at = notice.find("tmp/").unwrap();
-            let path: String = notice[at..]
-                .chars()
-                .take_while(|c| !matches!(c, '`' | ' ' | ')' | '\n'))
-                .collect();
-            tool_call("c3", "ws_read", json!({"path": path, "line_count": 1}))
-        },
-    );
-    let h = Harness::start(vec![
-        owner_turn(),
-        rule(
-            move |r| is_work(r) && after_result(r, "c1"),
-            move |_| opencrab_llm::message::Message::assistant(format!("{long}NO_REPLY")),
-        ),
-        completion_reads,
-        rule(
-            |r| is_work(r) && after_result(r, "c3"),
-            |_| opencrab_llm::message::Message::assistant("READ-IT\nNO_REPLY"),
-        ),
-    ])
-    .await;
-    h.said("o1", "owner-1", true, "OWNER-ASK").await;
-    h.wait("the slow op is invoked", || {
-        !h.frames_where(|f| f["m"] == "invoke").is_empty()
-    })
-    .await;
-    h.release_invoke();
-    let main = h.main_session();
-    h.wait("a second work subtask reads the offloaded answer", || {
-        h.sub_sessions(&main).len() == 2
-            && h.tool_results(&h.sub_sessions(&main)[1])
-                .iter()
-                .any(|(tool, _, _)| tool == "ws_read")
-    })
-    .await;
-    let sub2 = h.sub_sessions(&main)[1].clone();
-    let (_, is_error, content) = h
-        .tool_results(&sub2)
-        .into_iter()
-        .find(|(tool, _, _)| tool == "ws_read")
-        .unwrap();
-    assert!(!is_error, "the read runs as the owner: {content}");
-    assert!(content.contains("LONG-LINE"), "{content}");
-}
-
 /// (d) The main session keeps only whole rows: the owner's said, the turn's speech, `sN`
 /// started, the non-owner's said and turn rows, `sN` completed, the completion turn's speech.
 /// None of the work's tool rows are there; the next turn's history shows only those rows.

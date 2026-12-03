@@ -329,9 +329,7 @@ fn config_tools_are_inline_and_key_generation_is_dispatched() {
         "manage_allowed_commands",
         "configure_self",
         "configure_mcp_server",
-        "cancel_subtask",
         // #157 S1 で Discord から移設。分類の所属（inline）は移設前と同じ。
-        "list_allowed_commands",
         "add_allowed_command",
         "remove_allowed_command",
     ] {
@@ -340,6 +338,17 @@ fn config_tools_are_inline_and_key_generation_is_dispatched() {
             DispatchMode::Inline,
             "{name} は background 化してはならない（設定の共有状態書き込み / 一覧の即答）"
         );
+    }
+    // D-1151c: subtask control and own-settings reads run in the main turn.
+    for name in [
+        "spawn_subtask",
+        "steer_subtask",
+        "cancel_subtask",
+        "report_progress",
+        "get_my_schedules",
+        "list_allowed_commands",
+    ] {
+        assert_eq!(class_of(name).dispatch, DispatchMode::MainTurn, "{name}");
     }
     // `configure_nostr` の def は nostr feature 時のみ push される（PR-1B）。
 #[cfg(any())]

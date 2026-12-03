@@ -241,6 +241,11 @@ pub enum DispatchMode {
     /// 発話クラス（撃ちっぱなし）。subtask/settle/resume を起こさず配送経路で永続する。
     /// モデルへ領収書（tool_result 本文）を返さない（同ターンの provider 対は最小 ack）。
     Utterance,
+    /// D-1151c: runs in the main turn itself, synchronously, and returns its result there:
+    /// OpenCrab-internal reads of the agent's own records and settings, workspace reads, and
+    /// subtask control. A main turn hands work to a work subtask only at a tool that is neither
+    /// this nor an utterance. Gateway-declared operations never have this class.
+    MainTurn,
 }
 
 /// A dynamically declared utterance's generic transcript projection.

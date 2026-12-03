@@ -44,6 +44,9 @@ impl ActionExecutor for SharedExecutor {
     fn utterance_tool_names(&self) -> HashSet<String> {
         self.0.utterance_tool_names()
     }
+    fn main_turn_tool_names(&self) -> HashSet<String> {
+        self.0.main_turn_tool_names()
+    }
     fn rejects_before_run(&self, name: &str) -> bool {
         self.0.rejects_before_run(name)
     }
@@ -66,7 +69,10 @@ pub fn default_non_dispatch_tools() -> HashSet<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    for name in crate::bridge::CORE_INLINE_ACTIONS {
+    for name in crate::bridge::CORE_INLINE_ACTIONS
+        .iter()
+        .chain(crate::bridge::CORE_MAIN_TURN_ACTIONS)
+    {
         set.insert((*name).to_string());
     }
     set

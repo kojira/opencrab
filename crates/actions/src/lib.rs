@@ -32,8 +32,8 @@ pub use agent_runtime::AgentRuntime;
 pub use bridge::{
     tool_policy, BridgedExecutor, EffectiveToolDefinition, ExecutorRuntimeState,
     SubEngineGatewayActions, ToolEvent, ToolEventSink, ToolEventStatus, ToolPolicy, ToolSlot,
-    CORE_DISPATCHABLE_ACTIONS, CORE_INLINE_ACTIONS, MCP_TOOL_PREFIX, OWNER_ONLY_ACTIONS,
-    REJECTION_CODE_PREFIX, TRUSTED_ONLY_ACTIONS,
+    CORE_DISPATCHABLE_ACTIONS, CORE_INLINE_ACTIONS, CORE_MAIN_TURN_ACTIONS, MCP_TOOL_PREFIX,
+    OWNER_ONLY_ACTIONS, REJECTION_CODE_PREFIX, TRUSTED_ONLY_ACTIONS,
 };
 pub use continue_marker::visible_speech_after_markers;
 pub use dispatcher::ActionDispatcher;
