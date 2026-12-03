@@ -90,7 +90,7 @@ impl Action for UpdateMemoryCoreAction {
     }
 
     fn description(&self) -> &str {
-        "既存の凝縮（人格の核）を書き直す。同じ趣旨のものを新しく足すより、既にあるものを更新する方を優先する。axis と body 必須。sources を渡すと根拠ユニットを差し替え、省くと既存の根拠を維持する。凝縮（node_type='meta'）以外は更新できない。"
+        "既存の凝縮（人格の核）を書き直す。同じ趣旨のものを新しく足すより、既にあるものを更新する方を優先する。axis と body 必須。sources を渡すと根拠ユニットを差し替え、省くと既存の根拠を維持する。sources には別の凝縮の short_id（例 m3）も渡せ、その凝縮の根拠ユニットが展開されて入る（重複をまとめて他方を retract する前に根拠を引き継ぐため）。凝縮（node_type='meta'）以外は更新できない。"
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -104,7 +104,7 @@ impl Action for UpdateMemoryCoreAction {
                 "sources": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "根拠ユニットの short_id を差し替える（省くと既存の根拠を維持）。渡すなら最低 1 つ"
+                    "description": "根拠ユニットの short_id を差し替える（省くと既存の根拠を維持）。渡すなら最低 1 つ。既存の根拠も残すならそれも含める。凝縮の short_id（例 m3）を渡すとその凝縮の根拠ユニットに展開される"
                 }
             }
         })

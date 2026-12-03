@@ -629,103 +629,131 @@ fn prompt_states_how_the_run_ends() {
     assert!(!sp.contains("declare_done"));
 }
 
-#[test]
-fn prompt_shows_units_open_axes_and_existing_cores() {
-    let state = crate::test_app_state();
-    let unit_ids = seed_units(&state, "a1", 3);
-    // 既存 core を 1 件仕込む（更新候補として出るか）。
-    {
-        let conn = state.db.lock().unwrap();
-        let now = Utc::now().to_rfc3339();
-        opencrab_db::queries::record_memory_core(
-            &conn,
-            "a1",
-            "繰り返していること",
-            "同じ判断を何度も繰り返している",
-            &[unit_ids[0].clone()],
-            &now,
-        )
-        .unwrap();
-    }
-    let plan = match decide_condense(&state.db, &cfg(true, 1, 1440), "a1").unwrap() {
+fn seed_core(state: &AppState, agent_id: &str, axis: &str, body: &str, src: &str) -> String {
+    let conn = state.db.lock().unwrap();
+    let now = Utc::now().to_rfc3339();
+    opencrab_db::queries::record_memory_core(&conn, agent_id, axis, body, &[src.to_string()], &now)
+        .unwrap()
+        .node
+        .short_id
+        .unwrap()
+}
+
+fn plan_for(state: &AppState) -> Box<CondensePlan> {
+    match decide_condense(&state.db, &cfg(true, 1, 1440), "a1").unwrap() {
         CondenseDecision::Run(p) => p,
         other => panic!("expected Run, got {other:?}"),
-    };
+    }
+}
+
+/// D-1153: every run reviews the whole core, so the plan and the prompt carry every existing
+/// core (the old limit of 40 hid older cores, which then could never be updated or merged).
+#[test]
+fn plan_and_prompt_contain_every_existing_core() {
+    let state = crate::test_app_state();
+    let unit_ids = seed_units(&state, "a1", 3);
+    let total = 55;
+    let core_ids: Vec<String> = (0..total)
+        .map(|i| seed_core(&state, "a1", "信条", &format!("原則その{i}"), &unit_ids[0]))
+        .collect();
+    let plan = plan_for(&state);
+    assert_eq!(
+        plan.existing_cores.len(),
+        total,
+        "全件が計画に載る（40 で切らない）"
+    );
     let sp = build_system_prompt(&plan);
-    // 今回の窓のユニットが並ぶ（逐次凝縮）。
-    assert!(sp.contains("今回の窓"), "窓ベースの提示");
-    assert!(sp.contains(&unit_ids[0]), "窓のユニットの short_id が出る");
-    // 軸は開いて見せる（自分の軸を足せる）。
-    assert!(sp.contains("あなた自身の軸を足す"), "軸は開いた提示");
-    assert!(sp.contains("繰り返していること"), "基本の軸が出る");
-    // 基本の 7 軸それぞれに目を通し、無い軸は「今回は無い」と明示させる。
-    assert!(sp.contains("基本の軸"), "基本の軸セクションがある");
-    assert!(sp.contains("今回は無い"), "無い軸を明示する指示がある");
-    assert!(
-        sp.contains("でっち上げる"),
-        "無い軸を薄い凝縮ででっち上げないよう戒めている"
-    );
-    // 重心は本人の興味・関心（正しさの教訓ではなく心が動いた先）。
-    assert!(
-        sp.contains("あなた自身の興味・関心"),
-        "核の中心を本人の興味・関心に据える"
-    );
-    assert!(
-        sp.contains("心が何に動き"),
-        "各軸でも『心が何に動いたか』を探させる"
-    );
-    // 更新は継ぎ足しではなく蒸留（窓を重ねても core を長くしない）。
-    assert!(
-        sp.contains("窓を重ねても長くしないでください"),
-        "核を磨いた短文に保ち、窓ごとの肥大を禁じている"
-    );
-    assert!(
-        sp.contains("継ぎ足しではなく蒸留"),
-        "更新の意味を蒸留として明示している"
-    );
-    // 短くする道は抽象化ではなく選択（まとめずに捨てさせる）。
-    assert!(
-        sp.contains("凝縮は抽象化ではなく選択です"),
-        "短縮の手段を抽象化ではなく選択だと明示している"
-    );
-    assert!(
-        sp.contains("実在の出来事を 1 つだけ選び"),
-        "1 核につき実在の出来事を 1 つ残させる"
-    );
-    assert!(
-        sp.contains("選ばなかった材料は本文から"),
-        "選ばなかった材料を本文から捨てさせる（根拠はリンクへ）"
-    );
-    // 標語・自己引用は「具体」ではない（v3 でここが抽象化の隠れ蓑になった）。
-    assert!(
-        sp.contains("標語・スローガン・自分の言い回しの引用は「具体」ではありません"),
-        "自作の言い回しの鍵括弧引用を具体として認めない"
-    );
-    assert!(
-        sp.contains("誰が実際に何をしたか"),
-        "具体の定義を『誰が何をしたか』に固定している"
-    );
-    // 見本は骨格プレースホルダで示す。実在の人名・私的な出来事を書くと、公開リポに個人情報が
-    // 残るうえ、本人が自分のユニットではなく見本から具体を借りてしまう。
-    for skeleton in ["〈誰〉が〈何〉をしてくれた", "〈どこ〉で〈何〉を見た"]
-    {
+    for (i, id) in core_ids.iter().enumerate() {
         assert!(
-            sp.contains(skeleton),
-            "具体の見本は骨格プレースホルダで示す: {skeleton}"
+            sp.contains(&format!("[{id}]")),
+            "核 {id} がプロンプトに載る"
+        );
+        assert!(
+            sp.contains(&format!("原則その{i}（")),
+            "核 {id} の本文が載る"
         );
     }
-    assert!(
-        sp.contains("あなたのユニットにある実際の名前と出来事で埋めます"),
-        "プレースホルダを本人のユニットで埋めさせる（見本から具体を借りさせない）"
+    assert!(sp.contains(&format!("全 {total} 件")));
+}
+
+/// The core line shows the whole body (not a 60-char head) and its source units, so the agent
+/// can rewrite and merge cores.
+#[test]
+fn core_line_shows_full_body_and_sources() {
+    let state = crate::test_app_state();
+    let unit_ids = seed_units(&state, "a1", 3);
+    let long_body = "長い原則。".repeat(30);
+    let id = seed_core(&state, "a1", "信条", &long_body, &unit_ids[1]);
+    let sp = build_system_prompt(&plan_for(&state));
+    assert!(sp.contains(&format!(
+        "- [{id}] 信条: {long_body}（根拠: {}）",
+        unit_ids[1]
+    )));
+}
+
+#[test]
+fn prompt_defines_core_as_creeds_and_principles() {
+    let state = crate::test_app_state();
+    let unit_ids = seed_units(&state, "a1", 3);
+    seed_core(
+        &state,
+        "a1",
+        "繰り返していること",
+        "同じ判断を何度も繰り返している",
+        &unit_ids[0],
     );
-    // 「無理に出さない」を選べる（この窓で）。
-    assert!(sp.contains("無理に何か出す必要はありません"));
-    // 更新優先で core を育てる（逐次凝縮の要）。
-    assert!(sp.contains("育てて"), "既存 core を update で育てる指示");
-    assert!(sp.contains("更新を優先"));
-    // 根拠リンク。
-    assert!(sp.contains("根拠のユニット"));
-    // 既存 core が更新候補として出る。
+    let sp = build_system_prompt(&plan_for(&state));
+    // 窓と既存の核。
+    assert!(sp.contains("今回の窓"));
+    assert!(sp.contains(&unit_ids[0]));
     assert!(sp.contains("同じ判断を何度も繰り返している"));
-    assert!(sp.contains("record_memory_core"));
+    // 核 = 信条と原則（経験則: 場面 + 振る舞い）。出来事の印象・束ねただけのものは核ではない。
+    assert!(sp.contains("信条と原則"));
+    assert!(sp.contains("「こういう場面では、自分はこうする」という経験則"));
+    assert!(sp.contains("似た出来事を束ねただけのものは核ではありません"));
+    assert!(sp.contains("あなたの核をなす信条と原則は何か？"));
+    // 毎回全体を見直す・新規は本当に新しい原則だけ・重複はまとめる・印象は取り消す。
+    assert!(sp.contains("毎回、核の全体を見直します"));
+    assert!(sp.contains("本当に新しい原則が見えたときだけ"));
+    assert!(sp.contains("sources にまとめられる側の核の short_id"));
+    assert!(sp.contains("出来事の印象にとどまっている核は `retract_memory_core` で取り消します"));
+    // 標語の禁止と根拠リンク。
+    assert!(sp.contains("優しさは大切"));
+    assert!(sp.contains("sources で必ずリンク"));
+    // 軸は視点でノルマではない。旧「軸ごとに無いと報告」は無い。
+    assert!(sp.contains("視点（ノルマではありません）"));
+    assert!(!sp.contains("今回は無い"));
+    assert!(!sp.contains("凝縮は抽象化ではなく選択です"));
+    assert!(!sp.contains("実在の出来事を 1 つだけ選び"));
+    // でっち上げない / 何も変えないのも正解 / コンパクト（数の上限は課さない）。
+    assert!(sp.contains("でっち上げないでください"));
+    assert!(sp.contains("何も変えないのも正しい答え"));
+    assert!(sp.contains("1 ページとして読み通せる"));
+    assert!(sp.contains("いくつにするかはあなたが決めます"));
+}
+
+/// Owner requirement: a contradicting experience revises the creed in place (update, say what
+/// changed it, add the new units to sources) instead of being ignored or recorded alongside.
+#[test]
+fn prompt_revises_creed_when_experience_contradicts_it() {
+    let state = crate::test_app_state();
+    seed_units(&state, "a1", 3);
+    let sp = build_system_prompt(&plan_for(&state));
+    for needle in [
+        "**裏づける**",
+        "**磨く**",
+        "**覆す・矛盾する**",
+        "**その信条を変えてください。**",
+        "何がそれを変えたかを短く書き",
+        "新しい経験のユニットを sources に加えます",
+        "古い信条を\n残したまま新しい信条を別に足さないでください",
+        "信条を改める理由です",
+    ] {
+        let flat = needle.replace('\n', "");
+        assert!(sp.contains(&flat), "system prompt must contain: {flat}");
+    }
+    let task = build_task_message();
+    assert!(task.contains("裏づける・磨く・覆す（矛盾する）"));
+    assert!(task.contains("信条を update_memory_core で書き換えてください"));
+    assert!(task.contains("NO_REPLY"));
 }

@@ -213,6 +213,59 @@
         }
     }
 
+    /// D-1153: merging duplicate cores. update_memory_core accepts another core's short_id in
+    /// sources and expands it to that core's units, so the other core can be retracted without
+    /// losing its evidence links.
+    #[tokio::test]
+    async fn core_update_merges_sources_from_another_core() {
+        let (_d, ctx) = test_context();
+        let (u1, u2) = seed_two_units(&ctx).await;
+        let keep = RecordMemoryCoreAction
+            .execute(
+                &json!({"axis": "信条", "body": "A", "sources": [u1.clone()]}),
+                &ctx,
+            )
+            .await;
+        let keep = keep.data.unwrap()["short_id"].as_str().unwrap().to_string();
+        let dup = RecordMemoryCoreAction
+            .execute(
+                &json!({"axis": "信条", "body": "A'", "sources": [u2.clone()]}),
+                &ctx,
+            )
+            .await;
+        let dup = dup.data.unwrap()["short_id"].as_str().unwrap().to_string();
+
+        let up = UpdateMemoryCoreAction
+            .execute(
+                &json!({"core_id": keep, "axis": "信条", "body": "A+A'",
+                        "sources": [u1.clone(), dup.clone()]}),
+                &ctx,
+            )
+            .await;
+        assert!(up.success, "update failed: {:?}", up.error);
+        let data = up.data.unwrap();
+        let srcs: Vec<String> = data["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(srcs, vec![u1.clone(), u2.clone()], "dup's units are merged in");
+        assert!(data["unresolved_sources"].as_array().unwrap().is_empty());
+
+        let rt = RetractMemoryCoreAction
+            .execute(&json!({"core_id": dup}), &ctx)
+            .await;
+        assert!(rt.success);
+        let conn = ctx.db.lock().unwrap();
+        let cores = opencrab_db::queries::list_memory_cores(&conn, "agent-1").unwrap();
+        assert_eq!(cores.len(), 1);
+        let kept: Vec<String> = serde_json::from_str(&cores[0].keywords_json).unwrap();
+        assert_eq!(kept, vec![u1, u2], "evidence survives the retract");
+        assert_eq!(cores[0].start_log_id, Some(1));
+        assert_eq!(cores[0].end_log_id, Some(4));
+    }
+
     #[tokio::test]
     async fn core_record_rejects_when_no_source_resolves() {
         let (_d, ctx) = test_context();

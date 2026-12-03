@@ -31,6 +31,10 @@ pub fn ensure_condensed_root(conn: &Connection, agent_id: &str, now: &str) -> Re
 /// 各参照が**このエージェントの `node_type='unit'`** を指すことを確認し、正規化した
 /// short_id（フル id 指定でも short_id へ寄せる）と、生ログ範囲の min(start) / max(end) を返す。
 /// 解決できなかった参照は `unresolved` に積む（呼び出し側で報告する）。
+///
+/// D-1153: 参照が**凝縮（core）**なら、その core の根拠ユニットへ展開する。重複した core を 1 つに
+/// まとめるとき（片方を update して他方を retract する）、retract する側の根拠を update へ
+/// 引き継げるようにするため。根拠は常にユニットのまま（core が core を指すことはない）。
 struct ResolvedSources {
     /// 解決できた元ユニットの short_id（重複除去・入力順）。keywords_json に載せる。
     short_ids: Vec<String>,
@@ -58,14 +62,17 @@ fn resolve_unit_sources(
         }
         match get_index_node_by_short_or_id(conn, agent_id, r)? {
             Some(node) if node.node_type == "unit" => {
-                let key = node.short_id.clone().unwrap_or_else(|| node.id.clone());
-                if !short_ids.contains(&key) {
-                    short_ids.push(key);
-                    if let Some(s) = node.start_log_id {
-                        min_start = Some(min_start.map_or(s, |m: i64| m.min(s)));
-                    }
-                    if let Some(e) = node.end_log_id {
-                        max_end = Some(max_end.map_or(e, |m: i64| m.max(e)));
+                push_unit(&node, &mut short_ids, &mut min_start, &mut max_end);
+            }
+            Some(node) if node.node_type == "meta" && node.source_type == "condensed" => {
+                let core_sources: Vec<String> =
+                    serde_json::from_str(&node.keywords_json).unwrap_or_default();
+                for s in core_sources {
+                    match get_index_node_by_short_or_id(conn, agent_id, &s)? {
+                        Some(u) if u.node_type == "unit" => {
+                            push_unit(&u, &mut short_ids, &mut min_start, &mut max_end);
+                        }
+                        _ => unresolved.push(s),
                     }
                 }
             }
@@ -79,6 +86,26 @@ fn resolve_unit_sources(
         max_end,
         unresolved,
     })
+}
+
+/// 解決できたユニット 1 件を根拠に積む（重複除去・生ログ範囲の min/max を更新）。
+fn push_unit(
+    node: &IndexNodeRow,
+    short_ids: &mut Vec<String>,
+    min_start: &mut Option<i64>,
+    max_end: &mut Option<i64>,
+) {
+    let key = node.short_id.clone().unwrap_or_else(|| node.id.clone());
+    if short_ids.contains(&key) {
+        return;
+    }
+    short_ids.push(key);
+    if let Some(s) = node.start_log_id {
+        *min_start = Some(min_start.map_or(s, |m| m.min(s)));
+    }
+    if let Some(e) = node.end_log_id {
+        *max_end = Some(max_end.map_or(e, |m| m.max(e)));
+    }
 }
 
 /// 凝縮の記録結果（呼び出し側の監査・応答に使う）。
