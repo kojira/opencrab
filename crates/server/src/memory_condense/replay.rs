@@ -159,13 +159,7 @@ pub(crate) async fn replay_condense(
     // --- 空の核から始める: 既存の核をすべて取り消し、マーカーを消す（ユニット・生ログは触らない）---
     let (retracted, dates) = {
         let conn = db.lock().map_err(|e| anyhow::anyhow!("db lock: {e}"))?;
-        let mut retracted = Vec::new();
-        for core in opencrab_db::queries::list_memory_cores(&conn, agent_id)? {
-            retracted.push(opencrab_db::queries::retract_memory_core(
-                &conn, agent_id, &core.id,
-            )?);
-        }
-        opencrab_db::queries::clear_memory_condense_cursor(&conn, agent_id)?;
+        let retracted = reset_condense(&conn, agent_id)?;
         let dates: Vec<DateTime<Utc>> =
             opencrab_db::queries::list_memory_unit_dates(&conn, agent_id)?
                 .iter()
@@ -265,6 +259,35 @@ pub(crate) async fn replay_condense(
         }),
     );
     Ok(())
+}
+
+/// 空の核へ戻す: 凝縮の核をすべて取り消し、マーカーを消す。取り消した核の id を返す。
+///
+/// 一つの `BEGIN IMMEDIATE` トランザクションで行う。書き込みロックを先に取るので、ほかの接続が
+/// 書いている間は busy_timeout まで待つ（読んでから書く遅延トランザクションだと SQLITE_BUSY で
+/// 即座に失敗する）。途中で失敗すれば何も変えない。
+fn reset_condense(conn: &rusqlite::Connection, agent_id: &str) -> anyhow::Result<Vec<String>> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| {
+        let mut retracted = Vec::new();
+        for core in opencrab_db::queries::list_memory_cores(conn, agent_id)? {
+            retracted.push(opencrab_db::queries::retract_memory_core(
+                conn, agent_id, &core.id,
+            )?);
+        }
+        opencrab_db::queries::clear_memory_condense_cursor(conn, agent_id)?;
+        Ok(retracted)
+    })();
+    match result {
+        Ok(v) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 /// 模擬時計の次の行き先: 次のユニットが現れる時刻・前回 + min_interval・前回 + partial バックオフ

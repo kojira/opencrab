@@ -335,3 +335,39 @@ async fn start_replay_refuses_while_condense_is_in_flight() {
     .unwrap();
     assert_eq!(start_replay(&state, "a1"), Err(StartError::Busy));
 }
+
+/// 別の接続が書き込み中でも、開始時の取り消しは busy_timeout まで待って成功する（コピー試験で
+/// 2 体同時に始めたとき、遅延トランザクションの SQLITE_BUSY で即座に失敗した回帰）。
+#[test]
+fn reset_waits_for_another_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let db = opencrab_db::Db::open(path.to_str().unwrap()).unwrap();
+    let ids = seed_units_at(&db, "a1", &[0]);
+    {
+        let conn = db.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        opencrab_db::queries::record_memory_core(&conn, "a1", "信条", "本文", &ids, &now).unwrap();
+    }
+    // 別の接続が書き込みロックを 300ms 持つ。
+    let writer = db.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = std::thread::spawn(move || {
+        let conn = writer.lock().unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // 実際に書く（コミット後に相手の読みスナップショットが古くなる形）。
+        conn.execute(
+            "INSERT INTO agent_logs (id, agent_id, level, context, message) VALUES ('x', 'a2', 'info', 'sleep', '{}')",
+            [],
+        )
+        .unwrap();
+        tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    rx.recv().unwrap();
+    let conn = db.lock().unwrap();
+    let retracted = reset_condense(&conn, "a1").unwrap();
+    assert_eq!(retracted.len(), 1);
+    h.join().unwrap();
+}
