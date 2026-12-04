@@ -31,6 +31,10 @@ pub fn ensure_condensed_root(conn: &Connection, agent_id: &str, now: &str) -> Re
 /// 各参照が**このエージェントの `node_type='unit'`** を指すことを確認し、正規化した
 /// short_id（フル id 指定でも short_id へ寄せる）と、生ログ範囲の min(start) / max(end) を返す。
 /// 解決できなかった参照は `unresolved` に積む（呼び出し側で報告する）。
+///
+/// D-1153: 参照が**凝縮（core）**なら、その core の根拠ユニットへ展開する。重複した core を 1 つに
+/// まとめるとき（片方を update して他方を retract する）、retract する側の根拠を update へ
+/// 引き継げるようにするため。根拠は常にユニットのまま（core が core を指すことはない）。
 struct ResolvedSources {
     /// 解決できた元ユニットの short_id（重複除去・入力順）。keywords_json に載せる。
     short_ids: Vec<String>,
@@ -58,14 +62,17 @@ fn resolve_unit_sources(
         }
         match get_index_node_by_short_or_id(conn, agent_id, r)? {
             Some(node) if node.node_type == "unit" => {
-                let key = node.short_id.clone().unwrap_or_else(|| node.id.clone());
-                if !short_ids.contains(&key) {
-                    short_ids.push(key);
-                    if let Some(s) = node.start_log_id {
-                        min_start = Some(min_start.map_or(s, |m: i64| m.min(s)));
-                    }
-                    if let Some(e) = node.end_log_id {
-                        max_end = Some(max_end.map_or(e, |m: i64| m.max(e)));
+                push_unit(&node, &mut short_ids, &mut min_start, &mut max_end);
+            }
+            Some(node) if node.node_type == "meta" && node.source_type == "condensed" => {
+                let core_sources: Vec<String> =
+                    serde_json::from_str(&node.keywords_json).unwrap_or_default();
+                for s in core_sources {
+                    match get_index_node_by_short_or_id(conn, agent_id, &s)? {
+                        Some(u) if u.node_type == "unit" => {
+                            push_unit(&u, &mut short_ids, &mut min_start, &mut max_end);
+                        }
+                        _ => unresolved.push(s),
                     }
                 }
             }
@@ -79,6 +86,42 @@ fn resolve_unit_sources(
         max_end,
         unresolved,
     })
+}
+
+/// 解決できたユニット 1 件を根拠に積む（重複除去・生ログ範囲の min/max を更新）。
+fn push_unit(
+    node: &IndexNodeRow,
+    short_ids: &mut Vec<String>,
+    min_start: &mut Option<i64>,
+    max_end: &mut Option<i64>,
+) {
+    let key = node.short_id.clone().unwrap_or_else(|| node.id.clone());
+    if short_ids.contains(&key) {
+        return;
+    }
+    short_ids.push(key);
+    if let Some(s) = node.start_log_id {
+        *min_start = Some(min_start.map_or(s, |m| m.min(s)));
+    }
+    if let Some(e) = node.end_log_id {
+        *max_end = Some(max_end.map_or(e, |m| m.max(e)));
+    }
+}
+
+/// 人格の核の数（D-1153 / オーナー定義）。核は互いに違う方向へ引き合う**ちょうど三つ**の信条。
+/// 新しい経験は三つのどれかを書き直すことでだけ核に入る。`record_memory_core` は、既に
+/// この数以上の核があれば記録を拒む（update / retract は従来どおり）。
+pub const MAX_MEMORY_CORES: usize = 3;
+
+/// エージェントの凝縮（核）の件数。
+pub fn count_memory_cores(conn: &Connection, agent_id: &str) -> Result<usize> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM memory_index_nodes
+         WHERE agent_id = ?1 AND node_type = 'meta' AND source_type = 'condensed'",
+        params![agent_id],
+        |row| row.get(0),
+    )?;
+    Ok(n.max(0) as usize)
 }
 
 /// 凝縮の記録結果（呼び出し側の監査・応答に使う）。
@@ -96,6 +139,9 @@ pub struct RecordCoreResult {
 /// short_id）**最低 1 件が解決できること**が必須（根拠 0 件は平均化なので受け付けない / #411 原則3）。
 /// 根拠は keywords_json に short_id の JSON 配列で持ち、id 範囲は元ユニットの min/max を畳む。
 /// 作成後に id で read-back して実在を確認する（#344）。
+///
+/// D-1153: 核は [`MAX_MEMORY_CORES`] 件ちょうど。既にその数以上あれば記録を拒み、既存の核を
+/// `update_memory_core` で書き直すよう伝える（核を記録する経路はここだけ）。
 pub fn record_memory_core(
     conn: &Connection,
     agent_id: &str,
@@ -107,6 +153,12 @@ pub fn record_memory_core(
     let axis = axis.trim();
     if axis.is_empty() {
         anyhow::bail!("軸ラベル（axis）が空です");
+    }
+    let existing = count_memory_cores(conn, agent_id)?;
+    if existing >= MAX_MEMORY_CORES {
+        anyhow::bail!(
+            "人格の核はすでに {existing} 件あります（核はちょうど {MAX_MEMORY_CORES} つ）。新しく刻まず、update_memory_core で既存の核のどれかを書き直してください（3 つより多ければ、3 つを update でまとめて残りを retract_memory_core で取り消します）"
+        );
     }
     let resolved = resolve_unit_sources(conn, agent_id, sources)?;
     if resolved.short_ids.is_empty() {
