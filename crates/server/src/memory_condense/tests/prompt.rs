@@ -7,7 +7,7 @@ use super::*;
 fn prompt_states_how_the_run_ends() {
     let state = crate::test_app_state();
     seed_units(&state, "a1", 3);
-    let plan = match decide_condense(&state.db, &cfg(true, 1, 1440), "a1").unwrap() {
+    let plan = match decide_condense(&state.db, &cfg(true, 1, 1440), "a1", Utc::now()).unwrap() {
         CondenseDecision::Run(p) => p,
         other => panic!("expected Run, got {other:?}"),
     };
@@ -63,7 +63,7 @@ fn seed_legacy_core(state: &AppState, agent_id: &str, i: usize, body: &str, src:
 }
 
 fn plan_for(state: &AppState) -> Box<CondensePlan> {
-    match decide_condense(&state.db, &cfg(true, 1, 1440), "a1").unwrap() {
+    match decide_condense(&state.db, &cfg(true, 1, 1440), "a1", Utc::now()).unwrap() {
         CondenseDecision::Run(p) => p,
         other => panic!("expected Run, got {other:?}"),
     }

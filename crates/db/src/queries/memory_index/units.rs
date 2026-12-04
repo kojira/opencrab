@@ -157,36 +157,67 @@ pub fn count_memory_units(conn: &Connection, agent_id: &str) -> Result<usize> {
 /// `after_start_log_id` より新しいユニットを**時系列（古い→新しい）順に最大 `limit` 件**返す。
 /// 凝縮ランは毎回この窓（＋既存 core 全件）だけを見て、更新優先で core を育てる。一括で全
 /// ユニットを渡すと平均化に寄るため、新規エージェントが少しずつ積むのと同じ窓幅で消化する。
+///
+/// `as_of`（rfc3339）は凝縮ゲートの時計（D-1154）。`date_from` がこの時刻より後のユニットは
+/// まだ「無い」とみなし、そこで窓を切る（start_log_id 順で最初の未来ユニットより手前だけを返す。
+/// 未来のユニットを飛ばして位置を進め、取りこぼすことはしない）。`date_from` が NULL のユニットは
+/// 常に見える。本番のループは `as_of` に現在時刻を渡すので、従来と同じ結果になる。
 pub fn list_memory_units_after(
     conn: &Connection,
     agent_id: &str,
     after_start_log_id: i64,
+    as_of: &str,
     limit: usize,
 ) -> Result<Vec<IndexNodeRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {INDEX_NODE_COLUMNS} FROM memory_index_nodes
          WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
-         ORDER BY start_log_id ASC, created_at ASC LIMIT ?3"
+           AND start_log_id < {VISIBLE_BOUND}
+         ORDER BY start_log_id ASC, created_at ASC LIMIT ?4"
     ))?;
     let rows = stmt.query_map(
-        params![agent_id, after_start_log_id, limit as i64],
+        params![agent_id, after_start_log_id, as_of, limit as i64],
         index_node_from_row,
     )?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// カーソル位置 `after_start_log_id` より新しい（＝まだ凝縮していない）ユニットの残数。
+/// カーソル位置 `after_start_log_id` より新しい（＝まだ凝縮していない）ユニットのうち、時刻
+/// `as_of` に見えているものの残数（見え方は [`list_memory_units_after`] と同じ）。
 /// 発火判定（残 >= 窓幅なら積み残し消化、0 < 残 < 窓幅なら min_interval を待って末尾を流す）に使う。
 pub fn count_memory_units_after(
     conn: &Connection,
     agent_id: &str,
     after_start_log_id: i64,
+    as_of: &str,
 ) -> Result<usize> {
     let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memory_index_nodes
-         WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2",
-        params![agent_id, after_start_log_id],
+        &format!(
+            "SELECT COUNT(*) FROM memory_index_nodes
+             WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
+               AND start_log_id < {VISIBLE_BOUND}"
+        ),
+        params![agent_id, after_start_log_id, as_of],
         |row| row.get(0),
     )?;
     Ok(n as usize)
+}
+
+/// 「時刻 ?3 に見えているユニット」の上限（start_log_id）。?1=agent_id, ?2=位置, ?3=as_of。
+/// 位置より後で最初に `date_from > as_of` となるユニットの start_log_id（無ければ上限なし＝
+/// 各行の start_log_id + 1）。
+const VISIBLE_BOUND: &str = "COALESCE((SELECT MIN(start_log_id) FROM memory_index_nodes
+       WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
+         AND julianday(date_from) > julianday(?3)), start_log_id + 1)";
+
+/// エージェントの全ユニットの `date_from`（NULL を除く / 時刻順）。凝縮の再生（D-1154）が模擬時計を
+/// 進める先（次にユニットが現れる時刻）を知るためだけに使う。発火の判定はしない。
+pub fn list_memory_unit_dates(conn: &Connection, agent_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT date_from FROM memory_index_nodes
+         WHERE agent_id = ?1 AND node_type = 'unit' AND date_from IS NOT NULL
+         ORDER BY julianday(date_from) ASC",
+    )?;
+    let rows = stmt.query_map(params![agent_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
 }

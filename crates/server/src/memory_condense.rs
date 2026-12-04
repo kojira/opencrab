@@ -111,7 +111,8 @@ async fn run_condense(
     }
 
     // --- ゲート判定 + 材料の読み出し（DB 読みのみ。ロックは await を跨がない）---
-    let plan = match decide_condense(db, cfg, agent_id)? {
+    // 時計は現在時刻。再生（D-1154 / [`replay`]）は同じゲートに模擬時刻を渡す。
+    let plan = match decide_condense(db, cfg, agent_id, Utc::now())? {
         CondenseDecision::Skip(reason) => {
             tracing::debug!(agent_id, reason, "memory condense: skipped by gate");
             return Ok(false);
@@ -128,10 +129,29 @@ async fn run_condense(
         return Ok(false); // 既に走っている
     };
 
+    run_condense_plan(db, cfg, agent_id, runner, &plan, Utc::now(), None).await?;
+    Ok(true)
+}
+
+/// ゲートを通った計画で凝縮ランを 1 回走らせ、マーカーと監査を書く（本番ループと再生の共通本体）。
+///
+/// `now` はゲートの時計。マーカーの `last_run_at` はこの値になる（本番は現在時刻、再生は模擬時刻）。
+/// `replay` は再生のときだけ監査に足す情報（模擬時刻・使ったユニット）。排他スロットは呼び出し側が
+/// 持つ。戻り値は clean 完了なら `true`（partial なら `false`）。
+pub(crate) async fn run_condense_plan(
+    db: &opencrab_db::Db,
+    cfg: &MemoryCondenseConfig,
+    agent_id: &str,
+    runner: &dyn OrganizeTurnRunner,
+    plan: &CondensePlan,
+    now: DateTime<Utc>,
+    replay: Option<serde_json::Value>,
+) -> anyhow::Result<bool> {
     // --- 起動（新規の別セッション / 本人の人格 / caller=Owner）---
-    let now = Utc::now();
-    let session_id = format!("sleep-condense-{agent_id}-{}", now.timestamp());
-    let system_prompt = build_system_prompt(&plan);
+    // セッション id と監査の時刻は壁時計（再生でも実際に走った時刻）。
+    let wall = Utc::now();
+    let session_id = format!("sleep-condense-{agent_id}-{}", wall.timestamp());
+    let system_prompt = build_system_prompt(plan);
     let conversation = build_task_message();
 
     // gateway_actions=None（送信経路を渡さない = 会話へ出さない）。dispatch なし（inline 実行）。
@@ -207,7 +227,7 @@ async fn run_condense(
 
     // --- 監査（層1: agent_logs / context="sleep"）---
     {
-        let audit = json!({
+        let mut audit = json!({
             "kind": "memory_condense",
             "outcome": outcome,
             "window_units": plan.window_units.len(),
@@ -233,6 +253,9 @@ async fn run_condense(
             "marker_after": marker_after,
             "cost": { "latency_ms": latency_ms },
         });
+        if let Some(replay) = replay {
+            audit["replay"] = replay;
+        }
         let conn = db.lock().map_err(|e| anyhow::anyhow!("db lock: {e}"))?;
         let row = opencrab_db::queries::AgentLogRow {
             id: uuid::Uuid::new_v4().to_string(),
@@ -240,7 +263,7 @@ async fn run_condense(
             level: if clean { "info" } else { "warn" }.to_string(),
             context: "sleep".to_string(),
             message: audit.to_string(),
-            created_at: Some(now.to_rfc3339()),
+            created_at: Some(wall.to_rfc3339()),
         };
         if let Err(e) = opencrab_db::queries::insert_agent_log(&conn, &row) {
             tracing::warn!(agent_id, error = %e, "failed to persist memory condense audit log");
@@ -257,12 +280,12 @@ async fn run_condense(
         partial_streak = partial_streak_after,
         "memory condense ran"
     );
-    Ok(true)
+    Ok(clean)
 }
 
 /// 凝縮ランの実行計画（ゲート通過時のみ組む）。
 #[derive(Debug)]
-struct CondensePlan {
+pub(crate) struct CondensePlan {
     persona_name: String,
     personality: Option<String>,
     instructions: String,
@@ -282,7 +305,7 @@ struct CondensePlan {
 
 /// ゲート判定の結果。
 #[derive(Debug)]
-enum CondenseDecision {
+pub(crate) enum CondenseDecision {
     /// 発火しない（理由つき）。
     Skip(&'static str),
     /// 発火する。`CondensePlan` は大きいので Box する（clippy::large_enum_variant）。
@@ -301,12 +324,17 @@ enum CondenseDecision {
 ///   ここだけ。まだ経っていなければ `Skip("tail_waiting")`）。初回（last_run_at 無し）は待たない。
 ///
 /// いずれも窓は「position より新しいユニットを時系列順に最大 N 件」。
-fn decide_condense(
+///
+/// **時計 `now` は引数**（D-1154）。本番ループは現在時刻を、再生（[`replay`]）は模擬時刻を渡し、
+/// どちらも同じこの 1 つのゲートを通る。ユニットは `date_from` が `now` 以前のものだけが見える
+/// （本番では全ユニットが過去なので従来どおり）。
+pub(crate) fn decide_condense(
     db: &opencrab_db::Db,
     cfg: &MemoryCondenseConfig,
     agent_id: &str,
+    now: DateTime<Utc>,
 ) -> anyhow::Result<CondenseDecision> {
-    let now = Utc::now();
+    let as_of = now.to_rfc3339();
     let conn = db.lock().map_err(|e| anyhow::anyhow!("db lock: {e}"))?;
 
     // マーカー = 複合カーソル `"{last_run_at}|{position_start_log_id}|{partial_streak}"`。未実行
@@ -316,7 +344,7 @@ fn decide_condense(
 
     let window_size = cfg.min_new_units.max(1) as usize;
     let remaining =
-        opencrab_db::queries::count_memory_units_after(&conn, agent_id, position)? as i64;
+        opencrab_db::queries::count_memory_units_after(&conn, agent_id, position, &as_of)? as i64;
 
     // 前回実行からの経過（last_run_at が無い＝初回、またはパース不能なら「待たない」）。
     let elapsed_since_last_run = last_run_at.as_deref().map(|lr| {
@@ -352,8 +380,13 @@ fn decide_condense(
     }
 
     // 今回の窓: position より新しいユニットを時系列（古い→新しい）順に最大 N 件。
-    let window_units =
-        opencrab_db::queries::list_memory_units_after(&conn, agent_id, position, window_size)?;
+    let window_units = opencrab_db::queries::list_memory_units_after(
+        &conn,
+        agent_id,
+        position,
+        &as_of,
+        window_size,
+    )?;
     // 窓が空なら発火しない（remaining>0 なら非空だが防御的に）。
     let Some(position_after) = window_units.iter().filter_map(|u| u.start_log_id).max() else {
         return Ok(CondenseDecision::Skip("no_new_units"));
@@ -628,6 +661,8 @@ fn parse_condense_marker(marker: Option<&str>) -> (Option<String>, i64, i64) {
         .max(0);
     (ts, position, partial_streak)
 }
+
+pub mod replay;
 
 #[cfg(test)]
 mod tests;

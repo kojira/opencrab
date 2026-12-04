@@ -212,6 +212,7 @@ macro_rules! production_routes {
         $apply!($target, "/api/agents", get => api::agents::list_agents, post => api::agents::create_agent);
         $apply!($target, "/api/agents/{id}", get => api::agents::get_agent, put => api::agents::put_agent, patch => api::agents::patch_agent, delete => api::agents::delete_agent);
         $apply!($target, "/api/agents/{id}/sleep-logs", get => api::sleep::get_sleep_logs);
+        $apply!($target, "/api/agents/{id}/memory/condense/replay", get => api::sleep::get_condense_replay, post => api::sleep::start_condense_replay);
         $apply!($target, "/api/setup/status", get => api::setup::get_setup_status);
         $apply!($target, "/api/agents/{id}/skills/seed-standard", post => api::setup::seed_standard_skills);
         $apply!($target, "/api/llm/model-choices", get => api::llm::model_choices);
