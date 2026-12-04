@@ -62,6 +62,8 @@ belong to the gateway processes.
 | PUT | `/api/agents/{id}/memory/index/config` | Update index config |
 | POST | `/api/agents/{id}/memory/index/rebuild` | Full index rebuild |
 | POST | `/api/agents/{id}/memory/index/merge` | Merge topics |
+| POST | `/api/agents/{id}/memory/condense/replay` | Replay the agent's past sleeps under the current condense spec (background, `202`; `409` while a condense run is in flight) |
+| GET | `/api/agents/{id}/memory/condense/replay` | Status of the replay started in this process (`404` if none) |
 | GET | `/api/agents/{id}/daily-log-index/status` | Daily log index status |
 | POST | `/api/agents/{id}/daily-log-index/rebuild` | Rebuild the daily log index (background, returns `started`) |
 | POST | `/api/agents/{id}/daily-log-index/run` | Index new days (background, returns `started`) |
@@ -284,6 +286,26 @@ issue #499）、`process_interval_secs` ごとのポーリングは取りこぼ�
 ```
 
 ---
+
+### POST /api/agents/{id}/memory/condense/replay
+
+Owner action (D-1154). Rewrites the agent's personality core (the three creeds) through its whole
+history: it retracts the agent's condensed cores, clears the condense cursor, then walks the units
+in time order with a simulated clock and asks the live condense gate at each point. Each sleep is
+the live condense run unchanged (same prompt, rules, tools and timeout) and is logged to
+`agent_logs` (`context="sleep"`, `kind="memory_condense"`) with an extra `replay` object
+(`sim_time`, `rule`, `units`, `unit_dates`). Units and raw logs are not touched. At the end the
+cursor holds the last replayed sleep, so the live loop continues from there.
+
+- Runs even when `[memory_condense] enabled=false` (explicit owner action).
+- Holds the agent's condense slot for the whole replay, so the live condense for that agent waits.
+- Returns at once: `202 {"started":true}`, `404` unknown agent, `409` a condense run is in flight.
+
+### GET /api/agents/{id}/memory/condense/replay
+
+`{"agent_id","state":"running|done|failed","started_at","finished_at","retracted_cores":[...],
+"sleeps":[{"sim_time","rule":"first|units|interval","units":[...],"unit_dates":[from,to],"clean","wall_ms"}],"error"}`.
+In-process only (gone after a restart; the result itself stays in the cores, cursor and audit log).
 
 ## Soul & Identity
 

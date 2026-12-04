@@ -39,3 +39,51 @@ pub async fn get_sleep_logs(
 
     Json(json!({ "logs": logs }))
 }
+
+/// POST /api/agents/{id}/memory/condense/replay — 凝縮の再生（D-1154）をバックグラウンドで始める。
+///
+/// オーナー操作（ダッシュボードと同じコア REST）。既存の核を取り消し、過去のスリープを今の仕様で
+/// 順に走らせる。すぐ返す（202）。同じエージェントの凝縮が走っていれば 409。
+/// `[memory_condense] enabled=false` でも走る（明示操作なので）。
+pub async fn start_condense_replay(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    let exists = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| opencrab_db::queries::get_agent(&c, &id).ok().flatten())
+        .is_some();
+    if !exists {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent not found" })),
+        );
+    }
+    match crate::memory_condense::replay::start_replay(&state, &id) {
+        Ok(()) => (
+            axum::http::StatusCode::ACCEPTED,
+            Json(json!({ "started": true, "agent_id": id })),
+        ),
+        Err(_) => (
+            axum::http::StatusCode::CONFLICT,
+            Json(
+                json!({ "started": false, "error": "a condense run is in flight for this agent" }),
+            ),
+        ),
+    }
+}
+
+/// GET /api/agents/{id}/memory/condense/replay — 再生の状態（このプロセスで始めたもの）。
+pub async fn get_condense_replay(
+    Path(id): Path<String>,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    match crate::memory_condense::replay::replay_status(&id) {
+        Some(s) => (axum::http::StatusCode::OK, Json(json!(s))),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no replay started for this agent" })),
+        ),
+    }
+}

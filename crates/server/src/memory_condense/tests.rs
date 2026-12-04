@@ -342,7 +342,7 @@ fn window_slices_oldest_first_and_next_window_continues() {
     let state = crate::test_app_state();
     let ids = seed_units(&state, "a1", 5); // u1..u5, start_log_id 1..5
                                            // 位置 0（初回）: 最古 3 件が窓。
-    match decide_condense(&state.db, &cfg(true, 3, 1440), "a1").unwrap() {
+    match decide_condense(&state.db, &cfg(true, 3, 1440), "a1", Utc::now()).unwrap() {
         CondenseDecision::Run(p) => {
             let w: Vec<&str> = p
                 .window_units
@@ -362,7 +362,7 @@ fn window_slices_oldest_first_and_next_window_continues() {
     }
     // 位置 3（1 窓消化済み・初回でない）: 残 2 件が窓（端数だが throttle 明け）。
     set_marker(&state, "a1", &format_condense_marker(&hours_ago(240), 3, 0));
-    match decide_condense(&state.db, &cfg(true, 3, 1440), "a1").unwrap() {
+    match decide_condense(&state.db, &cfg(true, 3, 1440), "a1", Utc::now()).unwrap() {
         CondenseDecision::Run(p) => {
             let w: Vec<&str> = p
                 .window_units

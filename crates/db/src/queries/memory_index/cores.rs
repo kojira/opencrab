@@ -380,3 +380,13 @@ pub fn set_memory_condense_cursor(conn: &Connection, agent_id: &str, cursor: &st
     )?;
     Ok(())
 }
+
+/// 凝縮ランの進捗マーカーを消す（未実行＝最古のユニットから / D-1154 の再生の開始点）。
+/// 行が無ければ何もしない。隣の列は触らない。
+pub fn clear_memory_condense_cursor(conn: &Connection, agent_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE agent_memory_index_config SET memory_condense_cursor = NULL WHERE agent_id = ?1",
+        params![agent_id],
+    )?;
+    Ok(())
+}
