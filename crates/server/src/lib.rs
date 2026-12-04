@@ -21,6 +21,7 @@ pub mod memory_declare;
 pub mod memory_maintenance;
 pub mod memory_organize;
 pub mod offload_cleanup;
+pub mod openclaw_archive;
 pub mod process;
 pub mod schedule_cron;
 pub mod skill_consolidation;
@@ -270,6 +271,7 @@ macro_rules! production_routes {
         $apply!($target, "/api/agents/{id}/import/sync/status", get => api::import_sync::get_sync_status);
         $apply!($target, "/api/agents/{id}/import/sync", post => api::import_sync::execute_import_sync);
         $apply!($target, "/api/agents/{id}/import/sync/history", get => api::import_sync::get_import_sync_history);
+        $apply!($target, "/api/agents/{id}/import/openclaw-sessions", post => api::import_sessions::import_openclaw_sessions);
         $apply!($target, "/api/system/log-level", get => api::system::get_log_level_handler, patch => api::system::patch_log_level_handler);
     };
 }

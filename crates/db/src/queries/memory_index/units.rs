@@ -120,14 +120,14 @@ pub fn list_memory_units(conn: &Connection, agent_id: &str) -> Result<Vec<IndexN
     let mut stmt = conn.prepare(&format!(
         "SELECT {INDEX_NODE_COLUMNS} FROM memory_index_nodes
          WHERE agent_id = ?1 AND node_type = 'unit'
-         ORDER BY start_log_id DESC, created_at DESC"
+         ORDER BY {UNIT_TIME} DESC, start_log_id DESC"
     ))?;
     let rows = stmt.query_map(params![agent_id], index_node_from_row)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 /// 宣言ユニットの新しい方から `limit` 件（#403 の [Memory Index] 注入用）。
-/// 並びは [`list_memory_units`] と同じ（生ログ位置の新しい順）。全件版と分けるのは、
+/// 並びは [`list_memory_units`] と同じ（時刻の新しい順 / D-1156）。全件版と分けるのは、
 /// 会話のたびに走る注入で 200 件超の summary まで読み込まないため。
 pub fn list_recent_memory_units(
     conn: &Connection,
@@ -137,7 +137,7 @@ pub fn list_recent_memory_units(
     let mut stmt = conn.prepare(&format!(
         "SELECT {INDEX_NODE_COLUMNS} FROM memory_index_nodes
          WHERE agent_id = ?1 AND node_type = 'unit'
-         ORDER BY start_log_id DESC, created_at DESC LIMIT ?2"
+         ORDER BY {UNIT_TIME} DESC, start_log_id DESC LIMIT ?2"
     ))?;
     let rows = stmt.query_map(params![agent_id, limit as i64], index_node_from_row)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -153,62 +153,99 @@ pub fn count_memory_units(conn: &Connection, agent_id: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// 凝縮の**逐次窓**（#411 / オーナー指摘: 蓄積分を一括で与えない）。カーソル位置
-/// `after_start_log_id` より新しいユニットを**時系列（古い→新しい）順に最大 `limit` 件**返す。
+/// ユニットの時刻（並びの鍵）。`date_from`（覆う生ログの最古の時刻）、無ければ作成時刻。
+///
+/// D-1156: ユニットは**時刻順**に並べる。生ログ id は取り込み（過去の会話を後から入れる）で
+/// 時刻と食い違うので、id（`start_log_id`）では並べない。同時刻は `start_log_id` で決める。
+pub const UNIT_TIME: &str = "julianday(COALESCE(date_from, created_at))";
+
+/// 凝縮の位置: 最後に凝縮したユニットの（時刻, start_log_id）。`date` が無ければ未実行
+/// （最古のユニットから）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitPosition {
+    pub date: Option<String>,
+    pub start_log_id: i64,
+}
+
+/// `start_log_id` だけの古い位置（D-1156 以前のマーカー）を時刻つきへ直す。その id 以下で
+/// 最後のユニットの時刻を使う（当時の窓は id 順だったので、窓の末尾はそのユニット）。
+pub fn unit_position_from_start_log_id(
+    conn: &Connection,
+    agent_id: &str,
+    start_log_id: i64,
+) -> Result<UnitPosition> {
+    if start_log_id <= 0 {
+        return Ok(UnitPosition::default());
+    }
+    let date: Option<String> = conn
+        .query_row(
+            "SELECT COALESCE(date_from, created_at) FROM memory_index_nodes
+             WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id <= ?2
+             ORDER BY start_log_id DESC LIMIT 1",
+            params![agent_id, start_log_id],
+            |r| r.get(0),
+        )
+        .ok();
+    Ok(UnitPosition { date, start_log_id })
+}
+
+/// 位置より後（時刻順）で、時刻 ?3 までに現れたユニットの条件。?1=agent_id, ?2=位置の時刻
+/// （NULL なら最初から）, ?3=as_of, ?4=位置の start_log_id。
+const AFTER_POSITION: &str = "agent_id = ?1 AND node_type = 'unit'
+       AND julianday(COALESCE(date_from, created_at)) <= julianday(?3)
+       AND (?2 IS NULL
+            OR julianday(COALESCE(date_from, created_at)) > julianday(?2)
+            OR (julianday(COALESCE(date_from, created_at)) = julianday(?2) AND start_log_id > ?4))";
+
+/// 凝縮の**逐次窓**（#411 / オーナー指摘: 蓄積分を一括で与えない）。位置より新しいユニットを
+/// **時系列（古い→新しい）順に最大 `limit` 件**返す。
 /// 凝縮ランは毎回この窓（＋既存 core 全件）だけを見て、更新優先で core を育てる。一括で全
 /// ユニットを渡すと平均化に寄るため、新規エージェントが少しずつ積むのと同じ窓幅で消化する。
 ///
-/// `as_of`（rfc3339）は凝縮ゲートの時計（D-1154）。`date_from` がこの時刻より後のユニットは
-/// まだ「無い」とみなし、そこで窓を切る（start_log_id 順で最初の未来ユニットより手前だけを返す。
-/// 未来のユニットを飛ばして位置を進め、取りこぼすことはしない）。`date_from` が NULL のユニットは
-/// 常に見える。本番のループは `as_of` に現在時刻を渡すので、従来と同じ結果になる。
+/// `as_of`（rfc3339）は凝縮ゲートの時計（D-1154）。時刻がこれより後のユニットはまだ「無い」。
+/// 並びは時刻順（D-1156）なので、未来のユニットは常に窓の後ろにあり、飛ばして位置を進めることは
+/// 起きない。本番のループは `as_of` に現在時刻を渡す。
 pub fn list_memory_units_after(
     conn: &Connection,
     agent_id: &str,
-    after_start_log_id: i64,
+    after: &UnitPosition,
     as_of: &str,
     limit: usize,
 ) -> Result<Vec<IndexNodeRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {INDEX_NODE_COLUMNS} FROM memory_index_nodes
-         WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
-           AND start_log_id < {VISIBLE_BOUND}
-         ORDER BY start_log_id ASC, created_at ASC LIMIT ?4"
+         WHERE {AFTER_POSITION}
+         ORDER BY {UNIT_TIME} ASC, start_log_id ASC LIMIT ?5"
     ))?;
     let rows = stmt.query_map(
-        params![agent_id, after_start_log_id, as_of, limit as i64],
+        params![
+            agent_id,
+            after.date,
+            as_of,
+            after.start_log_id,
+            limit as i64
+        ],
         index_node_from_row,
     )?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// カーソル位置 `after_start_log_id` より新しい（＝まだ凝縮していない）ユニットのうち、時刻
-/// `as_of` に見えているものの残数（見え方は [`list_memory_units_after`] と同じ）。
+/// 位置より新しい（＝まだ凝縮していない）ユニットのうち、時刻 `as_of` に見えているものの残数
+/// （見え方は [`list_memory_units_after`] と同じ）。
 /// 発火判定（残 >= 窓幅なら積み残し消化、0 < 残 < 窓幅なら min_interval を待って末尾を流す）に使う。
 pub fn count_memory_units_after(
     conn: &Connection,
     agent_id: &str,
-    after_start_log_id: i64,
+    after: &UnitPosition,
     as_of: &str,
 ) -> Result<usize> {
     let n: i64 = conn.query_row(
-        &format!(
-            "SELECT COUNT(*) FROM memory_index_nodes
-             WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
-               AND start_log_id < {VISIBLE_BOUND}"
-        ),
-        params![agent_id, after_start_log_id, as_of],
+        &format!("SELECT COUNT(*) FROM memory_index_nodes WHERE {AFTER_POSITION}"),
+        params![agent_id, after.date, as_of, after.start_log_id],
         |row| row.get(0),
     )?;
     Ok(n as usize)
 }
-
-/// 「時刻 ?3 に見えているユニット」の上限（start_log_id）。?1=agent_id, ?2=位置, ?3=as_of。
-/// 位置より後で最初に `date_from > as_of` となるユニットの start_log_id（無ければ上限なし＝
-/// 各行の start_log_id + 1）。
-const VISIBLE_BOUND: &str = "COALESCE((SELECT MIN(start_log_id) FROM memory_index_nodes
-       WHERE agent_id = ?1 AND node_type = 'unit' AND start_log_id > ?2
-         AND julianday(date_from) > julianday(?3)), start_log_id + 1)";
 
 /// エージェントの全ユニットの `date_from`（NULL を除く / 時刻順）。凝縮の再生（D-1154）が模擬時計を
 /// 進める先（次にユニットが現れる時刻）を知るためだけに使う。発火の判定はしない。

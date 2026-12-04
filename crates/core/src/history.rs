@@ -136,6 +136,16 @@ pub fn write_row(conn: &Connection, row: &SessionLogRow) -> anyhow::Result<i64> 
     opencrab_db::queries::insert_session_log(conn, row)
 }
 
+/// Writes a row of a past event at its original time (D-1156: imported history). Everything
+/// else records events as they happen and uses [`write_row`].
+pub fn write_row_at(
+    conn: &Connection,
+    row: &SessionLogRow,
+    created_at: &str,
+) -> anyhow::Result<i64> {
+    opencrab_db::queries::insert_session_log_at(conn, row, created_at)
+}
+
 /// [`record`] for paths where a lost row must not stop the flow: the failure is logged.
 pub fn record_best_effort(conn: &Connection, agent_id: &str, session_id: &str, event: &Event<'_>) {
     let row = event.row(agent_id, session_id);

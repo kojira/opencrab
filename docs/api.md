@@ -107,6 +107,7 @@ belong to the gateway processes.
 | GET | `/api/agents/{id}/import/sync/status` | OpenClaw sync status |
 | POST | `/api/agents/{id}/import/sync` | Run OpenClaw sync |
 | GET | `/api/agents/{id}/import/sync/history` | OpenClaw sync history |
+| POST | `/api/agents/{id}/import/openclaw-sessions` | Import past conversations from OpenClaw session logs at their original times (D-1156) |
 | **System** | | |
 | GET | `/api/system/log-level` | Get the agent log level |
 | PATCH | `/api/system/log-level` | Set the agent log level |

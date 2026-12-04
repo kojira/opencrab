@@ -6,6 +6,8 @@
 //! - test code: `tests/` directories, files whose name contains `test`, modules declared under
 //!   `#[cfg(test)]` (inline or as files), and everything after a `#[cfg(test)] mod … {`;
 //! - `crates/db/src/schema/`: migrations describe past schemas and cannot be rewritten.
+//! - `crates/server/src/openclaw_archive/`: reads one third party's archived log format, whose
+//!   literal tokens cannot be renamed. Only the reader lives there; what it hands on is neutral.
 //!
 //! Allowed words that are not platforms: in-process channels (`mpsc::channel`,
 //! `unbounded_channel`, …), `inner_voice` (the agent's monologue), and the stored metadata value
@@ -30,7 +32,11 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         if path.is_dir() {
-            if name == "tests" || name == "target" || path.ends_with("db/src/schema") {
+            if name == "tests"
+                || name == "target"
+                || path.ends_with("db/src/schema")
+                || path.ends_with("server/src/openclaw_archive")
+            {
                 continue;
             }
             rust_files(&path, out);

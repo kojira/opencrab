@@ -1,8 +1,13 @@
+pub mod archived_speech;
 pub mod claude_code;
 pub mod import_service;
 pub mod openclaw_parser;
 pub mod sync_service;
 
+pub use archived_speech::{
+    import_archived_speech, ArchiveImportOptions, ArchiveImportReport, ArchivedSpeaker,
+    ArchivedSpeech, PlaceReport,
+};
 pub use claude_code::{
     filter_already_imported, imported_keys_from_metadata, next_thinking_index, scan_project_dir,
     PlannedRow, ProjectScan, ScanStats, Speaker,

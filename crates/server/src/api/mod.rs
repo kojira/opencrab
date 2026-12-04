@@ -5,6 +5,7 @@ pub mod analytics;
 pub mod daily_log_index;
 pub mod hooks;
 pub mod import;
+pub mod import_sessions;
 pub mod import_sync;
 pub mod llm;
 pub mod llm_logs;

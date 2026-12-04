@@ -19,6 +19,7 @@ include!("memory_index/declared_unit.rs");
 include!("memory_index/nodes_fts.rs");
 include!("memory_index/organize.rs");
 include!("memory_index/short_id.rs");
+include!("memory_index/unit_time_order.rs");
 include!("model_pricing.rs");
 include!("session_logs.rs");
 include!("skills.rs");
