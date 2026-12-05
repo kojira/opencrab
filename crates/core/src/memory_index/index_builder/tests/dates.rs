@@ -268,9 +268,17 @@
             .unwrap();
         {
             let c = conn.lock().unwrap();
+            settle_topics(&c, "agent-i");
             while let Some(p) = opencrab_db::queries::find_stale_period(&c, "agent-i").unwrap() {
                 opencrab_db::queries::update_period_rollup(&c, &p.id, "rolled", "[]").unwrap();
             }
+            // The rollup happened before the import (an hour ago in this test's clock).
+            c.execute(
+                "UPDATE memory_index_nodes SET summary_refreshed_at = ?1
+                 WHERE agent_id = 'agent-i' AND node_type = 'period'",
+                rusqlite::params![(chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339()],
+            )
+            .unwrap();
             // The import: rows dated August, written after December.
             insert_log_with_date(&c, "agent-i", "archive", 0, "aug old", "2025-08-05 10:00:00");
         }
@@ -279,6 +287,7 @@
             .unwrap();
 
         let c = conn.lock().unwrap();
+        settle_topics(&c, "agent-i");
         let stale = opencrab_db::queries::find_stale_period(&c, "agent-i")
             .unwrap()
             .expect("August has a new topic");
@@ -375,12 +384,15 @@
     }
 
     /// #1144: a month is rolled up only after its newest topic has settled. Tests that build topics
-    /// "now" age them past the settle window first.
+    /// "now" mark those that are not settled yet as created 11 minutes ago (just past the window),
+    /// in the same RFC 3339 shape the index writes, so later topics still sort after earlier
+    /// rollups.
     fn settle_topics(c: &rusqlite::Connection, agent_id: &str) {
+        let settled = (chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
         c.execute(
-            "UPDATE memory_index_nodes SET created_at = datetime(created_at, '-1 day')
-             WHERE agent_id = ?1 AND node_type = 'topic'",
-            rusqlite::params![agent_id],
+            "UPDATE memory_index_nodes SET created_at = ?2
+             WHERE agent_id = ?1 AND node_type = 'topic' AND created_at > ?2",
+            rusqlite::params![agent_id, settled],
         )
         .unwrap();
     }
