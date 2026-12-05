@@ -64,6 +64,7 @@ pub fn build_agent_context(
         })
         .collect();
     let curated_section = curated_sections.join("");
+    let cores_section = personality_core_section(conn, agent_id);
 
     let agent_name = agent
         .as_ref()
@@ -206,7 +207,7 @@ pub fn build_agent_context(
          revises the criteria.\n\
          - Trivial single-message replies do not need a ledger entry.\n\
          \n\
-         {character_section}{instructions_section}{curated_section}{skills_text}{caller_break}",
+         {character_section}{instructions_section}{curated_section}{cores_section}{skills_text}{caller_break}",
         // D-1058: caller 依存部は空。区切りだけ残して `[固定] BREAK [caller 依存] BREAK
         // [リクエスト毎]` の並び（D-1056）を保つ（extgate の system_context が caller 部の位置へ
         // 繰り上がってキャッシュ目印を付けられないように）。空セグメントは結合時に落ちる。
@@ -214,6 +215,29 @@ pub fn build_agent_context(
     );
 
     (prompt, agent_name)
+}
+
+/// D-1155: 本人の凝縮（人格の核 = 三つの信条）を固定部に載せる節。軸（title）と本文（summary）
+/// だけを出し、id は出さない。核が無ければ空文字列（節ごと出さない）。
+///
+/// 核が変わるのは睡眠（凝縮ラン）のときだけなので、curated の隣（固定部）に置く（D-1056）。
+/// 並びは作成順で決定的にする（書き直しで順が入れ替わらず、プロンプトキャッシュを保つ）。
+fn personality_core_section(conn: &rusqlite::Connection, agent_id: &str) -> String {
+    let mut cores = opencrab_db::queries::list_memory_cores(conn, agent_id).unwrap_or_default();
+    if cores.is_empty() {
+        return String::new();
+    }
+    cores.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+    let body = cores
+        .iter()
+        .map(|c| format!("### {}\n{}", c.title.trim(), c.summary.trim()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!(
+        "\n\n## Personality Core\n\
+         These are your three creeds: you distilled them from your own experience, and you keep \
+         revising them in sleep.\n\n{body}"
+    )
 }
 
 /// #923 §2.7 静的 index（案B）: ツール名 → カテゴリの写像。1 か所に集約する。

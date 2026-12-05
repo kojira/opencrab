@@ -71,6 +71,9 @@ mod no_forced_reply_tests;
 #[path = "tests/past_summary_notice_contract.rs"]
 mod past_summary_notice_contract_tests;
 #[cfg(test)]
+#[path = "tests/personality_core_in_prompt.rs"]
+mod personality_core_in_prompt_tests;
+#[cfg(test)]
 #[path = "tests/prompt_inventory_red.rs"]
 mod prompt_inventory_red_tests;
 #[cfg(test)]
