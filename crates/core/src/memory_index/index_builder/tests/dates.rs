@@ -212,6 +212,7 @@
             .unwrap();
         {
             let c = conn.lock().unwrap();
+            settle_topics(&c, "agent-r");
             let stale = opencrab_db::queries::find_stale_period(&c, "agent-r")
                 .unwrap()
                 .unwrap();
@@ -229,6 +230,7 @@
             .unwrap();
 
         let c = conn.lock().unwrap();
+        settle_topics(&c, "agent-r");
         let stale = opencrab_db::queries::find_stale_period(&c, "agent-r")
             .unwrap()
             .unwrap();
@@ -304,4 +306,44 @@
                 ("2025-09-02".into(), "session-agent-g-sess-g-2025-09".into()),
             ]
         );
+    }
+
+    /// #1144: while a past month is still receiving new topics (an archive being indexed), it is
+    /// not rolled up on every tick; it is rolled up once its newest topic has settled.
+    #[tokio::test]
+    async fn past_month_is_rolled_up_once_after_its_topics_settle() {
+        let db_conn = opencrab_db::init_memory().unwrap();
+        let conn = opencrab_db::Db::from_connection(db_conn);
+        let llm = MockLlm;
+        {
+            let c = conn.lock().unwrap();
+            insert_log_with_date(&c, "agent-s", "sess-s", 0, "feb a", "2025-02-10 10:00:00");
+            insert_log_with_date(&c, "agent-s", "sess-s", 1, "feb b", "2025-02-10 10:05:00");
+        }
+        IndexBuilder::build_incremental(&conn, "agent-s", &llm, "test-model", 10, "", None)
+            .await
+            .unwrap();
+        let c = conn.lock().unwrap();
+        assert!(
+            opencrab_db::queries::find_stale_period(&c, "agent-s")
+                .unwrap()
+                .is_none(),
+            "a month whose newest topic was just created is still settling"
+        );
+        settle_topics(&c, "agent-s");
+        let stale = opencrab_db::queries::find_stale_period(&c, "agent-s")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.title, "2025-02");
+    }
+
+    /// #1144: a month is rolled up only after its newest topic has settled. Tests that build topics
+    /// "now" age them past the settle window first.
+    fn settle_topics(c: &rusqlite::Connection, agent_id: &str) {
+        c.execute(
+            "UPDATE memory_index_nodes SET created_at = datetime(created_at, '-1 day')
+             WHERE agent_id = ?1 AND node_type = 'topic'",
+            rusqlite::params![agent_id],
+        )
+        .unwrap();
     }

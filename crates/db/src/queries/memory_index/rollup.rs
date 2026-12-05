@@ -17,6 +17,9 @@ fn prefixed_index_node_columns(alias: &str) -> String {
     )
 }
 
+/// 月の最新 topic がこの分数より新しい間は、その月をロールアップしない（#1144）。
+pub const ROLLUP_SETTLE_MINUTES: i64 = 10;
+
 /// ロールアップが必要な過去月の period ノードを 1 件返す（最古優先）。
 ///
 /// stale の定義: 配下（period→session→topic）に topic があり、かつ
@@ -25,6 +28,10 @@ fn prefixed_index_node_columns(alias: &str) -> String {
 /// updated_at ではなく created_at 基準にするのは、keywords バックフィルの
 /// UPDATE で再ロールアップを発火させないため。現在月は対象外（注入側で
 /// topic 粒度のまま見せるため、ロールアップは無駄撃ちになる）。
+///
+/// #1144: その月に新しい topic が作られている間（索引が過去の会話をまとめて取り込み中など）は
+/// 待つ。月の最新 topic が [`ROLLUP_SETTLE_MINUTES`] 分以上前になってから 1 回だけ作り直す。
+/// 待たないと、topic が増えるたびに同じ月を毎 tick 作り直す。
 pub fn find_stale_period(conn: &Connection, agent_id: &str) -> Result<Option<IndexNodeRow>> {
     let sql = format!(
         "SELECT {cols} FROM memory_index_nodes p
@@ -44,10 +51,17 @@ pub fn find_stale_period(conn: &Connection, agent_id: &str) -> Result<Option<Ind
                      AND t2.created_at > p.summary_refreshed_at
                )
            )
+           AND NOT EXISTS (
+               SELECT 1 FROM memory_index_nodes s3
+               JOIN memory_index_nodes t3 ON t3.parent_id = s3.id
+               WHERE s3.parent_id = p.id AND t3.node_type = 'topic'
+                 AND julianday(t3.created_at) > julianday('now', ?2)
+           )
          ORDER BY p.title ASC LIMIT 1",
         cols = prefixed_index_node_columns("p"),
     );
-    let result = conn.query_row(&sql, params![agent_id], index_node_from_row);
+    let settle = format!("-{ROLLUP_SETTLE_MINUTES} minutes");
+    let result = conn.query_row(&sql, params![agent_id, settle], index_node_from_row);
     match result {
         Ok(node) => Ok(Some(node)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
