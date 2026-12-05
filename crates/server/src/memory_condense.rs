@@ -208,18 +208,22 @@ pub(crate) async fn run_condense_plan(
     //
     // 連続 partial 回数は clean で 0 にリセット、partial のたびに +1 する。積み残し消化は throttle を
     // 通らないので、これが無いと partial が続く限り毎 tick フルの LLM ランが走り続ける。
-    let position_after = if clean {
-        plan.position_after
+    let (position_after, position_after_date) = if clean {
+        (plan.position_after, plan.position_after_date.as_deref())
     } else {
-        plan.position_before
+        (plan.position_before, plan.position_before_date.as_deref())
     };
     let partial_streak_after = if clean {
         0
     } else {
         plan.partial_streak_before.saturating_add(1)
     };
-    let marker_after =
-        format_condense_marker(&now.to_rfc3339(), position_after, partial_streak_after);
+    let marker_after = format_condense_marker_at(
+        &now.to_rfc3339(),
+        position_after,
+        partial_streak_after,
+        position_after_date,
+    );
     {
         let conn = db.lock().map_err(|e| anyhow::anyhow!("db lock: {e}"))?;
         opencrab_db::queries::set_memory_condense_cursor(&conn, agent_id, &marker_after)?;
@@ -293,8 +297,12 @@ pub(crate) struct CondensePlan {
     window_units: Vec<IndexNodeRow>,
     /// カーソル位置（この start_log_id より新しいユニットが未凝縮）。partial 据え置きの値。
     position_before: i64,
-    /// clean 完了時にカーソルを進める先（今回の窓のユニットの最大 start_log_id）。
+    /// `position_before` のユニットの時刻（D-1156: 窓は時刻順）。
+    position_before_date: Option<String>,
+    /// clean 完了時にカーソルを進める先（今回の窓の最後のユニットの start_log_id）。
     position_after: i64,
+    /// そのユニットの時刻。
+    position_after_date: Option<String>,
     /// カーソルより新しい未凝縮ユニットの総残数（窓に載る前）。プロンプトの「残り N 件」表示・監査用。
     remaining_before: i64,
     /// これまでに連続した partial の回数（clean で 0 に戻る）。今回も partial なら +1 して書き戻す。
@@ -341,10 +349,19 @@ pub(crate) fn decide_condense(
     // （None）は (throttle 無し, position 0, streak 0)。position 0 は「最古のユニットから」を意味する。
     let marker = opencrab_db::queries::get_memory_condense_cursor(&conn, agent_id)?;
     let (last_run_at, position, partial_streak) = parse_condense_marker(marker.as_deref());
+    // D-1156: 位置は（時刻, start_log_id）。時刻の無い古いマーカーは start_log_id から引く。
+    let unit_position = match parse_condense_marker_date(marker.as_deref()) {
+        Some(date) => opencrab_db::queries::UnitPosition {
+            date: Some(date),
+            start_log_id: position,
+        },
+        None => opencrab_db::queries::unit_position_from_start_log_id(&conn, agent_id, position)?,
+    };
 
     let window_size = cfg.min_new_units.max(1) as usize;
     let remaining =
-        opencrab_db::queries::count_memory_units_after(&conn, agent_id, position, &as_of)? as i64;
+        opencrab_db::queries::count_memory_units_after(&conn, agent_id, &unit_position, &as_of)?
+            as i64;
 
     // 前回実行からの経過（last_run_at が無い＝初回、またはパース不能なら「待たない」）。
     let elapsed_since_last_run = last_run_at.as_deref().map(|lr| {
@@ -383,14 +400,19 @@ pub(crate) fn decide_condense(
     let window_units = opencrab_db::queries::list_memory_units_after(
         &conn,
         agent_id,
-        position,
+        &unit_position,
         &as_of,
         window_size,
     )?;
-    // 窓が空なら発火しない（remaining>0 なら非空だが防御的に）。
-    let Some(position_after) = window_units.iter().filter_map(|u| u.start_log_id).max() else {
+    // 窓が空なら発火しない（remaining>0 なら非空だが防御的に）。窓は時刻順なので末尾が位置。
+    let Some(last_unit) = window_units.last() else {
         return Ok(CondenseDecision::Skip("no_new_units"));
     };
+    let position_after = last_unit.start_log_id.unwrap_or(0);
+    let position_after_date = last_unit
+        .date_from
+        .clone()
+        .or_else(|| Some(last_unit.created_at.clone()));
 
     // 既存の核は全件（D-1153: 毎回、核の全体を見直す。件数で切ると古い核を更新もまとめもできない）。
     let existing_cores = opencrab_db::queries::list_memory_cores(&conn, agent_id)?;
@@ -409,7 +431,9 @@ pub(crate) fn decide_condense(
         instructions,
         window_units,
         position_before: position,
+        position_before_date: unit_position.date,
         position_after,
+        position_after_date,
         remaining_before: remaining,
         partial_streak_before: partial_streak,
         existing_cores,
@@ -638,6 +662,28 @@ fn format_condense_marker(last_run_at: &str, position: i64, partial_streak: i64)
     format!("{last_run_at}|{position}|{partial_streak}")
 }
 
+/// [`format_condense_marker`] に位置のユニットの時刻を 4 つ目として足す（D-1156: 窓は時刻順）。
+fn format_condense_marker_at(
+    last_run_at: &str,
+    position: i64,
+    partial_streak: i64,
+    position_date: Option<&str>,
+) -> String {
+    match position_date {
+        Some(d) => format!("{last_run_at}|{position}|{partial_streak}|{d}"),
+        None => format_condense_marker(last_run_at, position, partial_streak),
+    }
+}
+
+/// マーカーの 4 つ目（位置のユニットの時刻）。古いマーカーには無い。
+fn parse_condense_marker_date(marker: Option<&str>) -> Option<String> {
+    marker?
+        .splitn(4, '|')
+        .nth(3)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+}
+
 /// マーカーを `(last_run_at, position_start_log_id, partial_streak)` へ分解する。
 ///
 /// 位置部は**ユニットの件数ではなく `start_log_id`**（この値より新しいユニットが未凝縮）。
@@ -656,6 +702,7 @@ fn parse_condense_marker(marker: Option<&str>) -> (Option<String>, i64, i64) {
         .unwrap_or(0);
     let partial_streak = parts
         .next()
+        .map(|p| p.split('|').next().unwrap_or(p))
         .and_then(|p| p.parse::<i64>().ok())
         .unwrap_or(0)
         .max(0);

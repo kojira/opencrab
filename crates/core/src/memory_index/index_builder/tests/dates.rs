@@ -248,6 +248,43 @@
         assert_eq!(aug.summary, "Aug summary");
     }
 
+    /// D-1156: past conversations imported later (new ids, old dates) make their already
+    /// rolled-up month stale again, so the monthly summary is redone with them.
+    #[tokio::test]
+    async fn imported_old_topics_make_a_rolled_month_stale_again() {
+        let db_conn = opencrab_db::init_memory().unwrap();
+        let conn = opencrab_db::Db::from_connection(db_conn);
+        let llm = MockLlm;
+        {
+            let c = conn.lock().unwrap();
+            insert_log_with_date(&c, "agent-i", "live", 0, "aug a", "2025-08-20 10:00:00");
+            insert_log_with_date(&c, "agent-i", "live", 1, "dec a", "2025-12-01 10:00:00");
+        }
+        IndexBuilder::build_incremental(&conn, "agent-i", &llm, "test-model", 1, "", None)
+            .await
+            .unwrap();
+        IndexBuilder::build_incremental(&conn, "agent-i", &llm, "test-model", 1, "", None)
+            .await
+            .unwrap();
+        {
+            let c = conn.lock().unwrap();
+            while let Some(p) = opencrab_db::queries::find_stale_period(&c, "agent-i").unwrap() {
+                opencrab_db::queries::update_period_rollup(&c, &p.id, "rolled", "[]").unwrap();
+            }
+            // The import: rows dated August, written after December.
+            insert_log_with_date(&c, "agent-i", "archive", 0, "aug old", "2025-08-05 10:00:00");
+        }
+        IndexBuilder::build_incremental(&conn, "agent-i", &llm, "test-model", 10, "", None)
+            .await
+            .unwrap();
+
+        let c = conn.lock().unwrap();
+        let stale = opencrab_db::queries::find_stale_period(&c, "agent-i")
+            .unwrap()
+            .expect("August has a new topic");
+        assert_eq!(stale.title, "2025-08");
+    }
+
     /// D-1078 compatibility: a pre-existing (un-suffixed) session node keeps receiving the
     /// topics of its own month, so old data does not get a duplicate session node.
     #[tokio::test]

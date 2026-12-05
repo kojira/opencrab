@@ -147,6 +147,34 @@ fn latest_sleep_audit(state: &AppState, agent_id: &str) -> Option<serde_json::Va
 
 // --- マーカー parse/format ---
 
+/// D-1156: the marker carries the time of the position unit as a 4th part; old 3-part
+/// markers still parse, and the 4th part does not disturb the partial streak.
+#[test]
+fn marker_carries_the_time_of_its_position() {
+    let m = format_condense_marker_at(
+        "2026-12-08T00:00:00Z",
+        346,
+        2,
+        Some("2026-03-01T00:00:00+00:00"),
+    );
+    assert_eq!(
+        parse_condense_marker(Some(&m)),
+        (Some("2026-12-08T00:00:00Z".to_string()), 346, 2)
+    );
+    assert_eq!(
+        parse_condense_marker_date(Some(&m)).as_deref(),
+        Some("2026-03-01T00:00:00+00:00")
+    );
+    assert_eq!(
+        parse_condense_marker_date(Some("2026-12-08T00:00:00Z|346|2")),
+        None
+    );
+    assert_eq!(
+        format_condense_marker_at("2026-12-08T00:00:00Z", 3, 0, None),
+        "2026-12-08T00:00:00Z|3|0"
+    );
+}
+
 #[test]
 fn marker_roundtrips_and_tolerates_missing_parts() {
     let m = format_condense_marker("2026-08-08T00:00:00Z", 346, 2);

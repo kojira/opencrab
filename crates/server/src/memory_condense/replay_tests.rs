@@ -149,7 +149,7 @@ impl OrganizeTurnRunner for FakeRunner {
             let unit = opencrab_db::queries::list_memory_units_after(
                 &conn,
                 &req.agent_id,
-                0,
+                &opencrab_db::queries::UnitPosition::default(),
                 "9999-01-01T00:00:00Z",
                 1,
             )?;
