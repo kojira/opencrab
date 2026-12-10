@@ -216,7 +216,7 @@ fn b_fire_points_event_order() {
         .finish_turn(
             &conn,
             SESSION,
-            &assembled.items,
+            &assembled.history,
             assembled.through_log_id,
             &assembled.text,
         )

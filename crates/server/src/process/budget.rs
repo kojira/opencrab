@@ -71,7 +71,7 @@ fn persist_turn_end_snapshot(
     gov.finish_turn(
         &conn,
         session_id,
-        &assembled.items,
+        &assembled.history,
         assembled.through_log_id,
         &assembled.text,
     )?;

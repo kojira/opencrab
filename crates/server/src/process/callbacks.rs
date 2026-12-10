@@ -313,29 +313,18 @@ pub(super) fn merge_image_urls(
     {
         let mut urls: Vec<String> = base.to_vec();
         if let Ok(conn) = state.db.lock() {
-            if let Ok(logs) = opencrab_db::queries::list_session_logs_by_session(&conn, session_id)
-            {
-                if let Some(latest_user_log) = logs.iter().rev().find(|log| {
-                    log.log_type == "speech"
-                        && log
-                            .speaker_id
-                            .as_deref()
-                            .map(|s| s != agent_id)
-                            .unwrap_or(true)
-                }) {
-                    if let Some(ref meta_json) = latest_user_log.metadata_json {
-                        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(meta_json) {
-                            if let Some(arr) = meta["image_urls"].as_array() {
-                                for v in arr {
-                                    if let Some(s) = v.as_str() {
-                                        let url = s.to_string();
-                                        if !urls.contains(&url) {
-                                            urls.push(url);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            // #1149: only the newest non-agent speech row, not the whole session.
+            let latest =
+                opencrab_db::queries::latest_non_agent_speech_log(&conn, session_id, agent_id);
+            let meta = latest
+                .ok()
+                .flatten()
+                .and_then(|log| log.metadata_json)
+                .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok());
+            if let Some(arr) = meta.as_ref().and_then(|m| m["image_urls"].as_array()) {
+                for url in arr.iter().filter_map(|v| v.as_str()) {
+                    if !urls.iter().any(|u| u == url) {
+                        urls.push(url.to_string());
                     }
                 }
             }

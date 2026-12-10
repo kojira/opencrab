@@ -159,32 +159,44 @@ fn build_windowed_history(
     agent_id: &str,
     window: ConversationWindow<'_>,
 ) -> Result<String, anyhow::Error> {
-    let speech_rows = window.speech_rows;
-    let rows = opencrab_db::queries::list_session_logs_by_session(conn, session_id)?;
-    let mut all = super::retain_conversation_logs(match window.rows {
-        RecentWindow::Live => rows,
-        RecentWindow::Snapshot { high_water, .. } => rows
-            .into_iter()
-            .filter(|row| row.id.is_some_and(|id| id <= high_water))
-            .collect(),
-    });
-    if let RecentWindow::Snapshot { pending, .. } = window.rows {
-        all.extend(pending.iter().cloned());
+    // #1149: the session is streamed once into an outline (refs numbered over every row); only the
+    // window's rows are read whole.
+    let (through, pending): (i64, &[opencrab_db::queries::SessionLogRow]) = match window.rows {
+        RecentWindow::Live => (i64::MAX, &[]),
+        RecentWindow::Snapshot {
+            high_water,
+            pending,
+        } => (high_water, pending),
+    };
+    let mut history =
+        crate::context_budget::SessionHistory::load(conn, session_id, agent_id, through)?;
+    for row in pending {
+        history.observe_pending(row);
     }
-    let first = all
+    // The window starts at the `speech_rows`-th most recent speech row, counting `pending` first.
+    let nth = window.speech_rows.saturating_sub(1);
+    let pending_speech: Vec<usize> = pending
         .iter()
         .enumerate()
         .rev()
         .filter(|(_, row)| row.log_type == "speech")
-        .nth(speech_rows.saturating_sub(1))
-        .map_or(0, |(i, _)| i);
-    let inner = crate::context_budget::render_conversation_rows(
-        conn,
-        session_id,
-        agent_id,
-        &all,
-        &all[first..],
-    );
+        .map(|(i, _)| i)
+        .collect();
+    let (after_id, pending_from) = match pending_speech.get(nth) {
+        Some(&i) => (None, i),
+        None => {
+            let start = history.nth_newest_speech_id(nth - pending_speech.len());
+            (Some(start.map_or(i64::MIN, |id| id - 1)), 0)
+        }
+    };
+    let mut renderer = history.renderer();
+    if let Some(after) = after_id {
+        history.render_range(conn, &mut renderer, after, through)?;
+    }
+    for row in &pending[pending_from..] {
+        renderer.push(row);
+    }
+    let (inner, _) = renderer.finish();
     if inner.is_empty() {
         return Ok(NO_MESSAGES_MARKER.to_string());
     }
@@ -343,7 +355,8 @@ fn build_conversation_inner(
     }
     let bridge = crate::context_budget::load_bridge_lines(conn, agent_id, session_id)?;
     let mut gov = TurnGovernor::new(conversation_high, conversation_low).with_bridge(bridge);
-    let Some(outcome) = gov.compact_start_if_over(assembled.tokens, &assembled.items) else {
+    let Some(outcome) = gov.compact_start_if_over(conn, assembled.tokens, &assembled.history)?
+    else {
         return Ok(assembled.text);
     };
     if outcome.exhausted {

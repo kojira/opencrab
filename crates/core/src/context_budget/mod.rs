@@ -11,6 +11,7 @@ mod core_process_e2e;
 mod envelope;
 mod error;
 mod governor;
+mod history;
 mod ledger;
 mod observe;
 mod request;
@@ -28,11 +29,11 @@ pub use envelope::{
     DEFAULT_MEMORY_INDEX_TOKEN_CAP,
 };
 pub use error::{ContextBudgetError, CONTEXT_BUDGET_EXHAUSTED};
-pub(crate) use governor::render_conversation_rows;
 pub use governor::{
     assemble_from_snapshot, items_from_logs, take_governor_events, AssembledConversation,
     GovernorEvent, TurnGovernor,
 };
+pub use history::SessionHistory;
 pub use ledger::{LedgerItem, TokenLedger};
 pub use observe::{
     emit_context_budget_check, exhausted_check, BudgetCheckAction, ContextBudgetCheck,
