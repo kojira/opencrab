@@ -22,7 +22,7 @@ fn c_verbatim_window_keeps_origin_and_recent_speech_without_checkpoint() {
         .finish_turn(
             &conn,
             SESSION,
-            &assembled.items,
+            &assembled.history,
             assembled.through_log_id,
             &assembled.text,
         )
@@ -48,7 +48,7 @@ fn d_hysteresis_consecutive_posts_do_not_refire() {
         .finish_turn(
             &conn,
             SESSION,
-            &assembled.items,
+            &assembled.history,
             assembled.through_log_id,
             &assembled.text,
         )
@@ -64,7 +64,7 @@ fn d_hysteresis_consecutive_posts_do_not_refire() {
             .finish_turn(
                 &conn,
                 SESSION,
-                &assembled.items,
+                &assembled.history,
                 assembled.through_log_id,
                 &assembled.text,
             )
@@ -455,7 +455,7 @@ fn compaction_freeze_then_read_keeps_speech_body_identifiers_verbatim() {
         .finish_turn(
             &conn,
             SESSION,
-            &assembled.items,
+            &assembled.history,
             assembled.through_log_id,
             &assembled.text,
         )

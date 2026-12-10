@@ -49,8 +49,35 @@ fn resolve_agent_id(conn: &rusqlite::Connection, agent_id: &str) -> String {
     agent_id.to_string()
 }
 
+fn main() -> anyhow::Result<()> {
+    cap_malloc_arenas();
+    run()
+}
+
+/// glibc malloc arenas this process may use (#1149).
+///
+/// glibc gives each thread that contends for malloc its own arena, up to 8 per core, and each
+/// grows in 64MB/128MB heaps that are rarely given back to the OS. A tokio server touches malloc
+/// from many worker threads, so a turn's freed memory stays spread over many arenas and RSS does
+/// not come back down. Two arenas keep freed memory reusable and returnable. An operator's
+/// `MALLOC_ARENA_MAX` (read by glibc itself) is left as it is.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENA_MAX: libc::c_int = 2;
+
+/// Caps glibc malloc arenas before any other thread starts (see [`MALLOC_ARENA_MAX`]). Other
+/// platforms and allocators keep their defaults.
+fn cap_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: mallopt only sets an allocator parameter; it runs before other threads exist.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENA_MAX);
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let bootstrap::BootstrapContext {
         cfg,
         extgate,

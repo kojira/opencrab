@@ -132,10 +132,8 @@ impl ExtgateOpsGatewayActions {
 
     fn build_refs(&self) -> Option<ConversationRefs> {
         let conn = self.state.db.lock().ok()?;
-        let logs =
-            opencrab_db::queries::list_session_logs_by_session(&conn, &self.session_id).ok()?;
-        drop(conn);
-        Some(ConversationRefs::build(&logs, &self.agent_id))
+        // #1149: stream the session into the refs instead of loading every row.
+        ConversationRefs::load(&conn, &self.session_id, &self.agent_id).ok()
     }
 }
 

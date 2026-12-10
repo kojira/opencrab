@@ -175,13 +175,26 @@ pub fn compact_with_bridge(
     conversation_low: usize,
     bridge: &[super::bridge::BridgeLine],
 ) -> CompactOutcome {
+    compact_with_bridge_cut(items, conversation_high, conversation_low, bridge).0
+}
+
+/// [`compact_with_bridge`], and whether it cut older history (#1149). When it cut, groups older
+/// than the cut that are not unresolved do not change the outcome, so a caller may run it over a
+/// tail of exchange groups (plus every unresolved group) and read further back only when it did
+/// not cut.
+pub(crate) fn compact_with_bridge_cut(
+    items: &[CompactItem],
+    conversation_high: usize,
+    conversation_low: usize,
+    bridge: &[super::bridge::BridgeLine],
+) -> (CompactOutcome, bool) {
     let mut ledger = TokenLedger::new();
     for item in items {
         ledger.record_tokens(&item.key, item.tokens);
     }
     let before = ledger.total();
     if !should_compact(before, conversation_high) {
-        return CompactOutcome {
+        let outcome = CompactOutcome {
             fired: false,
             before_tokens: before,
             after_tokens: before,
@@ -190,6 +203,7 @@ pub fn compact_with_bridge(
             low_water_unreachable: false,
             exhausted: false,
         };
+        return (outcome, false);
     }
 
     let verbatim_budget = if bridge.is_empty() {
@@ -304,7 +318,7 @@ pub fn compact_with_bridge(
     kept.sort_by_key(|a| a.log_id);
     let low_water_unreachable = used > conversation_high;
 
-    CompactOutcome {
+    let outcome = CompactOutcome {
         fired: true,
         before_tokens: before,
         after_tokens: used,
@@ -312,7 +326,8 @@ pub fn compact_with_bridge(
         through_log_id: items.iter().rev().find_map(|i| i.log_id),
         low_water_unreachable,
         exhausted: false,
-    }
+    };
+    (outcome, cut)
 }
 
 fn echo_group(group: &ExchangeGroup) -> CompactItem {

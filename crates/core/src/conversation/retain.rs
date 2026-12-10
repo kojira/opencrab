@@ -50,9 +50,13 @@ pub fn retain_conversation_logs(
     logs: Vec<opencrab_db::queries::SessionLogRow>,
 ) -> Vec<opencrab_db::queries::SessionLogRow> {
     logs.into_iter()
-        .filter(|l| !is_excluded_from_conversation(l))
-        .filter(|l| !is_heartbeat_prompt_scaffolding(l))
+        .filter(is_retained_in_conversation)
         .collect()
+}
+
+/// [`retain_conversation_logs`] の 1 行版（#1149: 行を溜めずに流しながら判定する）。
+pub(crate) fn is_retained_in_conversation(log: &opencrab_db::queries::SessionLogRow) -> bool {
+    !is_excluded_from_conversation(log) && !is_heartbeat_prompt_scaffolding(log)
 }
 
 #[allow(dead_code)]

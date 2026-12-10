@@ -24,6 +24,7 @@ pub use assembly::{
 pub use format::{format_single_log, format_single_log_with_echo, format_speech_entry};
 pub use past_summary::past_summary_omitted_notice;
 pub use refs::{ConversationRefs, OWNER_SPEAKER_METADATA};
+pub(crate) use retain::is_retained_in_conversation;
 pub use retain::retain_conversation_logs;
 
 #[allow(unused_imports)]

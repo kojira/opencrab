@@ -52,7 +52,7 @@ fn production_turn_end(conn: &rusqlite::Connection) -> super::compact::CompactOu
     gov.finish_turn(
         conn,
         SESSION,
-        &assembled.items,
+        &assembled.history,
         assembled.through_log_id,
         &assembled.text,
     )

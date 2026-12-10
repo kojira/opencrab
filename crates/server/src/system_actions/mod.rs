@@ -87,13 +87,14 @@ impl SystemGatewayActions {
         let Ok(conn) = self.state.db.lock() else {
             return given.to_string();
         };
-        let Ok(logs) = opencrab_db::queries::list_session_logs_by_session(&conn, &session_id)
+        // #1149: stream the session into the refs instead of loading every row.
+        let Ok(refs) =
+            opencrab_core::conversation::ConversationRefs::load(&conn, &session_id, &ctx.agent_id)
         else {
             return given.to_string();
         };
         drop(conn);
-        opencrab_core::conversation::ConversationRefs::build(&logs, &ctx.agent_id)
-            .resolve_short_ref(given)
+        refs.resolve_short_ref(given)
             .unwrap_or_else(|| given.to_string())
     }
 

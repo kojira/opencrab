@@ -27,15 +27,43 @@ pub struct ConversationRefs {
 impl ConversationRefs {
     /// 全順序ログから初出順で採番する。
     pub fn build(logs: &[opencrab_db::queries::SessionLogRow], agent_id: &str) -> Self {
-        let mut refs = ConversationRefs {
+        let mut refs = Self::new(agent_id);
+        for log in logs {
+            refs.observe(log);
+        }
+        refs
+    }
+
+    /// Streams a session's rows from the DB into the refs without holding them (#1149).
+    pub fn load(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        agent_id: &str,
+    ) -> anyhow::Result<Self> {
+        let mut refs = Self::new(agent_id);
+        opencrab_db::queries::for_each_session_log_outline(conn, session_id, i64::MAX, |log| {
+            refs.observe(&log);
+            Ok(())
+        })?;
+        Ok(refs)
+    }
+
+    /// Empty refs; feed rows in id order with [`Self::observe`].
+    pub fn new(agent_id: &str) -> Self {
+        ConversationRefs {
             agent_id: agent_id.to_string(),
             ..Default::default()
-        };
-        for log in logs {
+        }
+    }
+
+    /// Numbers the references of the next row (rows must come in id order).
+    pub fn observe(&mut self, log: &opencrab_db::queries::SessionLogRow) {
+        let refs = self;
+        {
             match log.log_type.as_str() {
                 "speech" => {
                     if let Some(sp) = log.speaker_id.as_deref() {
-                        if sp != agent_id && !refs.speakers.contains_key(sp) {
+                        if sp != refs.agent_id && !refs.speakers.contains_key(sp) {
                             let n = refs.speakers.len() + 1;
                             refs.speakers.insert(sp.to_string(), n);
                         }
@@ -81,7 +109,6 @@ impl ConversationRefs {
                 _ => {}
             }
         }
-        refs
     }
 
     /// 自分の表示名を設定する（組み立て側が agents.name を引いて渡す）。空は無視。
