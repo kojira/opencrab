@@ -3,7 +3,7 @@
 //! LLMを使って未インデックスのセッションログを要約し、
 //! ツリー構造のインデックスノードとして保存する。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use chrono::Utc;
@@ -123,6 +123,8 @@ impl IndexBuilder {
         let now = Utc::now().to_rfc3339();
         let mut nodes_created = 0;
         let mut max_log_id = last_indexed_id;
+        // Parents whose children changed in this build; only these get their count refreshed.
+        let mut touched_parents: HashSet<String> = HashSet::new();
 
         // 4. ルートノード確保
         let root_id = format!("root-{agent_id}");
@@ -241,6 +243,9 @@ impl IndexBuilder {
                         summary_refreshed_at: None,
                     };
                     opencrab_db::queries::insert_index_node(&db, &period)?;
+                    if let Some(pid) = &period.parent_id {
+                        touched_parents.insert(pid.clone());
+                    }
                     nodes_created += 1;
                 }
             }
@@ -302,6 +307,9 @@ impl IndexBuilder {
                         summary_refreshed_at: None,
                     };
                     opencrab_db::queries::insert_index_node(&db, &session_node)?;
+                    if let Some(pid) = &session_node.parent_id {
+                        touched_parents.insert(pid.clone());
+                    }
                     nodes_created += 1;
                 }
             }
@@ -440,6 +448,9 @@ impl IndexBuilder {
                 if opencrab_db::queries::get_index_node(&db, &topic_id)?.is_none() {
                     topic.short_id = Some(opencrab_db::queries::next_short_id(&db, agent_id, "t")?);
                     opencrab_db::queries::insert_index_node(&db, &topic)?;
+                    if let Some(pid) = &topic.parent_id {
+                        touched_parents.insert(pid.clone());
+                    }
                     nodes_created += 1;
                 } else {
                     tracing::debug!(
@@ -450,21 +461,15 @@ impl IndexBuilder {
             }
         }
 
-        // 6. 子ノード数を更新
+        // 6. 子ノード数を更新（子が増えた親だけ、1 トランザクションで — #1148）
         {
             let db = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("DB lock failed: {e}"))?;
-            let all_nodes = opencrab_db::queries::get_index_tree(&db, agent_id)?;
-            let mut child_counts: HashMap<String, i32> = HashMap::new();
-            for node in &all_nodes {
-                if let Some(ref pid) = node.parent_id {
-                    *child_counts.entry(pid.clone()).or_default() += 1;
-                }
-            }
-            for (node_id, count) in &child_counts {
-                opencrab_db::queries::update_index_node_child_count(&db, node_id, *count)?;
-            }
+            opencrab_db::queries::refresh_child_counts(
+                &db,
+                touched_parents.iter().map(String::as_str),
+            )?;
         }
 
         // 7. ウォーターマーク更新
@@ -558,6 +563,7 @@ impl IndexBuilder {
 
         let mut merged_count = 0usize;
         let mut deleted_count = 0usize;
+        let mut touched_parents: HashSet<String> = HashSet::new();
 
         for period in &period_nodes {
             let session_ids: Vec<String> = tree
@@ -645,6 +651,8 @@ impl IndexBuilder {
                 .first()
                 .and_then(|t| t.parent_id.clone())
                 .unwrap_or_else(|| session_ids.first().cloned().unwrap_or_default());
+            touched_parents.extend(topic_nodes.iter().filter_map(|t| t.parent_id.clone()));
+            touched_parents.insert(parent_session_id.clone());
 
             {
                 let db = conn
@@ -703,16 +711,10 @@ impl IndexBuilder {
             let db = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("DB lock failed: {e}"))?;
-            let all_nodes = opencrab_db::queries::get_index_tree(&db, agent_id)?;
-            let mut child_counts: HashMap<String, i32> = HashMap::new();
-            for node in &all_nodes {
-                if let Some(ref pid) = node.parent_id {
-                    *child_counts.entry(pid.clone()).or_default() += 1;
-                }
-            }
-            for (node_id, count) in &child_counts {
-                opencrab_db::queries::update_index_node_child_count(&db, node_id, *count)?;
-            }
+            opencrab_db::queries::refresh_child_counts(
+                &db,
+                touched_parents.iter().map(String::as_str),
+            )?;
         }
 
         Ok(MergeResult {

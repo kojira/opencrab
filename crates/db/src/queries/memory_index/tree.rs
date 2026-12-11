@@ -307,6 +307,37 @@ pub fn update_index_node_child_count(conn: &Connection, node_id: &str, count: i3
     Ok(())
 }
 
+/// Recounts `child_count` for exactly the given parent nodes, in one transaction.
+///
+/// Callers pass only the parents whose children changed. Rewriting every node's count
+/// row by row outside a transaction held the write lock for seconds on large trees and
+/// made other writers fail with `database is locked` (#1148). Runs in one savepoint, so it
+/// also works inside a caller's transaction.
+pub fn refresh_child_counts<'a, I>(conn: &Connection, parent_ids: I) -> Result<()>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut ids: Vec<&str> = parent_ids.into_iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    with_index_savepoint(conn, |tx| {
+        let now = Utc::now().to_rfc3339();
+        let mut stmt = tx.prepare(
+            "UPDATE memory_index_nodes
+             SET child_count = (SELECT COUNT(*) FROM memory_index_nodes c WHERE c.parent_id = ?1),
+                 updated_at = ?2
+             WHERE id = ?1",
+        )?;
+        for id in &ids {
+            stmt.execute(params![id, now])?;
+        }
+        Ok(())
+    })
+}
+
 pub fn get_index_tree(conn: &Connection, agent_id: &str) -> Result<Vec<IndexNodeRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {INDEX_NODE_COLUMNS}

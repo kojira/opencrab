@@ -15,6 +15,7 @@ include!("heartbeat.rs");
 include!("impressions.rs");
 include!("llm_metrics.rs");
 include!("memory_index/category.rs");
+include!("memory_index/child_counts.rs");
 include!("memory_index/declared_unit.rs");
 include!("memory_index/nodes_fts.rs");
 include!("memory_index/organize.rs");
