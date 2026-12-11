@@ -1681,6 +1681,7 @@ dependencies = [
  "croner",
  "dashmap",
  "dotenvy",
+ "futures",
  "hmac",
  "http-body-util",
  "hyper",

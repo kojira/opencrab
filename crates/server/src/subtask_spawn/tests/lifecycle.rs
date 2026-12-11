@@ -291,3 +291,38 @@ async fn spawn_subtask_refuses_without_a_registry() {
         "subtask_spawned"
     ));
 }
+
+/// A panic inside the sub-run must still settle the subtask as `error`, leave the registry
+/// and notify the parent. Otherwise the parent waits forever and steering goes nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panicking_subtask_settles_as_error() {
+    let state = state_with_panicking_llm();
+    let reg = registry();
+    let sink = Arc::new(OrderCheckingSink::new(state.db.clone()));
+    let actions = SystemGatewayActions::new(
+        state.clone(),
+        None,
+        Some(reg.clone()),
+        Some(sink.clone() as Arc<dyn SubtaskCompletionSink>),
+    );
+    let res = actions
+        .execute(
+            "spawn_subtask",
+            &json!({ "task": "調べ物をする", "label": "job" }),
+            &parent_ctx("web-parent-panic"),
+        )
+        .await;
+    assert!(res.success, "spawn_subtask: {:?}", res.error);
+    let subtask_id = spawned_id(&res);
+
+    assert!(
+        wait_until(|| !sink.seen().is_empty()).await,
+        "a panicking subtask never settled"
+    );
+    let seen = sink.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].1, "error");
+    let text = completed_result(&state.db, "web-parent-panic").unwrap_or_default();
+    assert!(text.contains("panicked"), "completion text: {text}");
+    assert!(!reg.contains_key(&subtask_id));
+}

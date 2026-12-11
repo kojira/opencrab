@@ -5,6 +5,7 @@ mod omitted_args;
 mod policy;
 mod rejection;
 mod subengine;
+mod tool_log_row;
 
 pub use event::{ToolEvent, ToolEventSink, ToolEventStatus};
 pub use executor::BridgedExecutor;

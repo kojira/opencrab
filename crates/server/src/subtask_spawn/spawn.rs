@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use futures::FutureExt;
 use opencrab_actions::subtask::{
     settle_completed, SettleContext, SpawnedSubtask, SubtaskCompletionSink, SubtaskRegistry,
 };
@@ -199,14 +200,18 @@ pub async fn spawn_subtask(
             req = req.with_gateway_actions(root);
         }
 
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            crate::process::run_agent_response(&run_state, req),
-        )
-        .await;
+        // A panic inside the run must still settle the subtask (as `error`); otherwise the
+        // registry keeps a dead entry and the parent waits forever for a completion.
+        let run = std::panic::AssertUnwindSafe(crate::process::run_agent_response(&run_state, req))
+            .catch_unwind();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), run).await;
 
         let (exit_reason, result_text) = match result {
-            Ok(Ok(engine_result)) => {
+            Ok(Err(panic)) => (
+                "error".to_string(),
+                format!("subtask panicked: {}", panic_text(&*panic)),
+            ),
+            Ok(Ok(Ok(engine_result))) => {
                 let exit_reason = if engine_result.stopped_by_limit {
                     "stopped_by_limit"
                 } else {
@@ -214,7 +219,7 @@ pub async fn spawn_subtask(
                 };
                 (exit_reason.to_string(), engine_result.response)
             }
-            Ok(Err(e)) => ("error".to_string(), format!("Error: {e}")),
+            Ok(Ok(Err(e))) => ("error".to_string(), format!("Error: {e}")),
             // #332: タイムアウトだけは「完了」ではなく「未完了・対応が必要」と読める本文に
             // する（他の exit_reason は不変）。返信は強制しない＝情報として渡すだけ。
             Err(_) => (
@@ -322,5 +327,15 @@ pub async fn spawn_subtask(
             "spawned_at": spawned_at,
         })),
         error: None,
+    }
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
