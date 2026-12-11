@@ -228,14 +228,19 @@ impl Stager {
         raw: &str,
     ) -> Result<Value, OutboundFileError> {
         let err = |reason| reject(field, index, reason);
-        let relative = Path::new(raw);
         if raw.trim().is_empty() {
             return Err(err("path is empty"));
         }
-        if relative.is_absolute() || relative.has_root() {
-            return Err(err(
-                "absolute paths are not allowed; use a workspace-relative path",
-            ));
+        // An absolute path is accepted only when it names a file inside this
+        // agent's workspace; it is reduced to the workspace-relative form and
+        // then goes through exactly the same checks as a relative path.
+        let raw = workspace_relative(self.workspace.root(), raw).ok_or_else(|| {
+            err("absolute paths outside the agent workspace are not allowed; use a workspace-relative path")
+        })?;
+        let raw = raw.as_str();
+        let relative = Path::new(raw);
+        if raw.is_empty() {
+            return Err(err("path is empty"));
         }
         if relative
             .components()
@@ -299,6 +304,18 @@ impl Stager {
     }
 }
 
+/// Returns the workspace-relative form of `raw`. Relative input is returned as
+/// is; absolute input must lie under `root` (the canonical workspace root),
+/// otherwise `None`.
+fn workspace_relative(root: &Path, raw: &str) -> Option<String> {
+    let path = Path::new(raw);
+    if !(path.is_absolute() || path.has_root()) {
+        return Some(raw.to_string());
+    }
+    let rest = path.strip_prefix(root).ok()?;
+    rest.to_str().map(str::to_string)
+}
+
 fn is_single_normal_component(value: &str) -> bool {
     let mut components = Path::new(value).components();
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
@@ -350,4 +367,46 @@ fn media_type_for(name: &str) -> Option<&'static str> {
         "webm" => "video/webm",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod workspace_relative_tests {
+    use super::workspace_relative;
+    use std::path::Path;
+
+    #[test]
+    fn relative_paths_pass_through() {
+        let root = Path::new("/srv/ws/agent");
+        assert_eq!(
+            workspace_relative(root, "out/a.mp3").as_deref(),
+            Some("out/a.mp3")
+        );
+    }
+
+    #[test]
+    fn absolute_path_inside_workspace_becomes_relative() {
+        let root = Path::new("/srv/ws/agent");
+        assert_eq!(
+            workspace_relative(root, "/srv/ws/agent/out/a.mp3").as_deref(),
+            Some("out/a.mp3")
+        );
+    }
+
+    #[test]
+    fn absolute_path_outside_workspace_is_rejected() {
+        let root = Path::new("/srv/ws/agent");
+        assert_eq!(workspace_relative(root, "/srv/ws/other/a.mp3"), None);
+        assert_eq!(workspace_relative(root, "/srv/ws/agent-2/a.mp3"), None);
+        assert_eq!(workspace_relative(root, "/etc/passwd"), None);
+    }
+
+    #[test]
+    fn traversal_after_the_root_is_left_for_the_later_check() {
+        // `..` survives the strip and is rejected by the component check.
+        let root = Path::new("/srv/ws/agent");
+        assert_eq!(
+            workspace_relative(root, "/srv/ws/agent/../other/a").as_deref(),
+            Some("../other/a")
+        );
+    }
 }
