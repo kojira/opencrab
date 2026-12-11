@@ -508,3 +508,19 @@ async fn execute_in_run_scopes_the_tool_event_to_the_run() {
         "同じ run の終端も同じ文脈"
     );
 }
+
+/// A failed `tool_logs` insert (e.g. `database is locked`) must not panic the turn: the tool
+/// result is still returned to the model.
+#[tokio::test]
+async fn tool_logs_insert_failure_does_not_panic() {
+    let (_dir, ctx, db) = test_context_with_db(CallerIdentity::Owner);
+    db.lock()
+        .unwrap()
+        .execute_batch("DROP TABLE tool_logs;")
+        .unwrap();
+    let executor = BridgedExecutor::new(ActionDispatcher::new(), ctx);
+    let done = executor
+        .execute("generate_inner_voice", &json!({"thought": "hi"}))
+        .await;
+    assert!(done.success, "tool result survives a failed audit insert: {done:?}");
+}

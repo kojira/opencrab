@@ -1,9 +1,11 @@
 // ---- テスト用の LLM プロバイダ（"mock:test" として登録する） ----
 
 /// 1 往復で終わる stub。`hang=true` なら永久に返さない（cancel の対象用）。
+/// `panic=true` なら呼ばれた時点で panic する（run 内 panic の決着検証用）。
 struct StubProvider {
     reply: String,
     hang: bool,
+    panic: bool,
 }
 
 #[async_trait::async_trait]
@@ -26,6 +28,9 @@ impl opencrab_llm::traits::LlmProvider for StubProvider {
     ) -> anyhow::Result<opencrab_llm::message::ChatResponse> {
         if self.hang {
             std::future::pending::<()>().await;
+        }
+        if self.panic {
+            panic!("stub provider panicked");
         }
         Ok(opencrab_llm::message::ChatResponse {
             id: "resp-1".to_string(),
@@ -224,12 +229,22 @@ fn insert_agent_x(state: &AppState) {
 
 /// `mock:test` を解決できる `AppState`（Discord を一切通さない = web / REST 相当）。
 pub(super) fn state_with_stub_llm(reply: &str, hang: bool) -> AppState {
+    state_with_stub(reply, hang, false)
+}
+
+/// The sub-run's LLM call panics.
+pub(super) fn state_with_panicking_llm() -> AppState {
+    state_with_stub("", false, true)
+}
+
+fn state_with_stub(reply: &str, hang: bool, panic: bool) -> AppState {
     let state = crate::test_app_state();
     insert_agent_x(&state);
     let mut router = opencrab_llm::router::LlmRouter::new();
     router.add_provider(Arc::new(StubProvider {
         reply: reply.to_string(),
         hang,
+        panic,
     }));
     state.llm_router.swap(router);
     state
