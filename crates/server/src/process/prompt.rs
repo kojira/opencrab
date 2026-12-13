@@ -31,13 +31,20 @@ pub fn build_agent_context(
     // 完全一致で引くと `long_term/*` が 1 件も載らなかった（#428）。前方一致で素の
     // `long_term` と `long_term/<見出し>` の両方を拾い、見出しごとに束ねて注入する。
     // user_profile は単一の完全一致 1 行だけなので出力は従来どおり（見出しは付かない）。
+    //
+    // D-1157（#1145）: 記憶の木に本文どおり節として写っている行は、ここで丸ごと注入しない。
+    // 木の節は [Memory Index] に見出しで並び、retrieve_memory_nodes / search_memory_index で
+    // 本文を引ける。まだ写っていない行（同期前・同期失敗）だけを従来どおり注入する。
+    let in_tree =
+        opencrab_db::queries::list_curated_ids_in_tree(conn, agent_id).unwrap_or_default();
     let curated_categories = ["long_term", "user_profile", "agent_rules"];
     let curated_sections: Vec<String> = curated_categories
         .iter()
         .filter_map(|cat| {
-            let memories =
+            let mut memories =
                 opencrab_db::queries::get_curated_memories_by_prefix(conn, agent_id, cat)
                     .unwrap_or_default();
+            memories.retain(|m| !in_tree.contains(&m.id));
             if memories.is_empty() {
                 return None;
             }

@@ -69,6 +69,8 @@ pub struct MaintenanceReport {
     pub organized: bool,
     /// 宣言ラン（#384 / #376 段階2）を実際に起動したか。既定オフ・ゲート未達では false。
     pub declared: bool,
+    /// D-1157: キュレーション記憶の節を作った・書き換えた・消した数。
+    pub curated_sections_synced: usize,
     /// 凝縮ラン（#411 / 記憶の 3 段目）を実際に起動したか。無効化時（既定 ON・opt-out 可）・ゲート未達では false。
     pub condensed: bool,
 }
@@ -81,6 +83,7 @@ impl MaintenanceReport {
             || self.skill_consolidated
             || self.categories_seeded > 0
             || self.topics_categorized > 0
+            || self.curated_sections_synced > 0
             || self.organized
             || self.declared
             || self.condensed
@@ -158,6 +161,7 @@ fn log_tick(agent_id: &str, result: anyhow::Result<MaintenanceReport>) {
                 rolled_up_month = ?report.rolled_up_month,
                 categories_seeded = report.categories_seeded,
                 topics_categorized = report.topics_categorized,
+                curated_sections_synced = report.curated_sections_synced,
                 organized = report.organized,
                 declared = report.declared,
                 "memory maintenance tick"
@@ -284,6 +288,29 @@ pub async fn run_maintenance_tick(
         Ok(month) => report.rolled_up_month = month,
         Err(e) => {
             tracing::warn!(agent_id = %agent_id, error = %e, "monthly rollup failed");
+        }
+    }
+
+    // ③' キュレーション記憶の節（D-1157 / #1145）: LLM ゼロコール。curated 記憶
+    // （long_term/<見出し>・user_profile・agent_rules）を同名カテゴリの下の節として木に写す。
+    // 変化が無ければ何も書かない。写った行はプロンプトへの丸ごと注入から外れる。
+    {
+        let synced = state
+            .db
+            .lock()
+            .map_err(|e| anyhow::anyhow!("DB lock failed: {e}"))
+            .and_then(|conn| {
+                opencrab_db::queries::sync_curated_sections(
+                    &conn,
+                    agent_id,
+                    &chrono::Utc::now().to_rfc3339(),
+                )
+            });
+        match synced {
+            Ok(outcome) => report.curated_sections_synced = outcome.changed(),
+            Err(e) => {
+                tracing::warn!(agent_id = %agent_id, error = %e, "curated section sync failed");
+            }
         }
     }
 

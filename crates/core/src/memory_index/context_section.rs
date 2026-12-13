@@ -20,21 +20,21 @@ use rusqlite::Connection;
 use crate::llm_text::truncate_chars;
 
 /// セクション全体の文字数上限を**記述した**定数。ブロック別予算の合計
-/// （2750 + 1500 + 600 = 4850）+ ヘッダ・畳み行の最大 308 chars を上回る値。
+/// （2750 + 1500 + 600 + 2000 = 6850）+ ヘッダ・畳み行の最大 ~370 chars を上回る値。
 ///
 /// **この定数はランタイムでは読まれない**（切り詰めに使っていない）。実際に長さを
 /// 決めているのはブロック別予算（[`UNIT_BLOCK_MAX_CHARS`] 等）で、この値は
 /// 「その合計がここを超えない」ことをテストで確認するための上限表明。ブロック別
 /// 予算を増やすときは、この値も併せて更新する（テストが検知する）。
 ///
-/// 注意: 日本語はおよそ 0.7 tokens/char なので、フルサイズで **最大 ~3.6k tokens**
+/// 注意: 日本語はおよそ 0.7 tokens/char なので、フルサイズで **最大 ~5.1k tokens**
 /// になる（英語なら ~1.3k）。小さいコンテキスト予算での圧迫は注入側
 /// （build_conversation_string）が予算比ガードで防ぐ — ガードはセクションが
 /// 予算の 1/4 を超えると**セクションごと落とす**ので、ブロック別予算を増やすときは
 /// 「フルサイズ × 4 < 想定予算」を確認する（既定予算 50k tokens に対し
-/// 3.6k × 4 = 14.4k で通る。`context_window` が ~29k 未満のモデルを
+/// 5.1k × 4 = 20.4k で通る。`context_window` が ~41k 未満のモデルを
 /// `model_pricing` に入れた構成では、フルサイズ時にセクションごと落ちる）。
-pub const MEMORY_INDEX_MAX_CHARS: usize = 5200;
+pub const MEMORY_INDEX_MAX_CHARS: usize = 7300;
 /// 月行ブロックの文字数予算。月次要約がこのセクションの中心なので大半を割く。
 /// 超過時は古い月から落とし、`…and N older months` の 1 行に畳む。
 const MONTH_BLOCK_MAX_CHARS: usize = 2750;
@@ -54,6 +54,11 @@ const UNIT_BLOCK_MAX_CHARS: usize = 1500;
 const UNIT_TITLE_MAX_CHARS: usize = 120;
 /// 現在月 topic ブロックの文字数予算（古い topic から落とす）。
 const TOPIC_BLOCK_MAX_CHARS: usize = 600;
+/// キュレーション記憶の節（D-1157）の見出し行ブロックの文字数予算。本番実測で見出しは
+/// 1 エージェント最大 37 件・平均 25 chars、行頭 `- [tNNNNN] ` が ~11 chars なので
+/// ~1350 chars。本文はプロンプトから外したので、見出しまで落とすとエージェントは自分の
+/// メモの存在を知る手段を失う。予算は実測の 1.5 倍にとり、溢れたら件数だけ畳む。
+const NOTE_BLOCK_MAX_CHARS: usize = 2000;
 /// 表示する月数の上限（それより古い月は件数のみ表示）。
 pub const MEMORY_INDEX_MAX_MONTHS: usize = 12;
 /// 宣言ユニット行の上限。本番実測でユニットは agent ごとに 57 / 69 / 208 件あり
@@ -109,7 +114,10 @@ pub fn build_memory_index_section(
     // period が無くてもユニットだけで記憶を見せられる。
     let units =
         opencrab_db::queries::list_recent_memory_units(conn, agent_id, MEMORY_INDEX_MAX_UNITS)?;
-    if periods.is_empty() && units.is_empty() {
+    // キュレーション記憶の節（D-1157）。本文はプロンプトから外したので、見出しだけをここに
+    // 並べて「自分のメモがある」ことと short_id を常に見せる。
+    let notes = opencrab_db::queries::list_curated_section_nodes(conn, agent_id)?;
+    if periods.is_empty() && units.is_empty() && notes.is_empty() {
         return Ok(None);
     }
     // 「現在月」はノード側の最新月とする（クロック非依存でレンダリングが決定的。
@@ -139,7 +147,7 @@ pub fn build_memory_index_section(
         .iter()
         .filter(|p| Some(&p.title) != current_month.as_ref())
         .collect();
-    if past_periods.is_empty() && topics.is_empty() && units.is_empty() {
+    if past_periods.is_empty() && topics.is_empty() && units.is_empty() && notes.is_empty() {
         return Ok(None);
     }
     // 総数は畳み行のためだけに要る。上限に届いていなければ取得済みの件数が総数なので
@@ -206,10 +214,33 @@ pub fn build_memory_index_section(
     let mut topic_lines = take_within_budget(topic_lines, TOPIC_BLOCK_MAX_CHARS);
     topic_lines.reverse();
 
+    // 節の見出し行。見出し順（決定的）なので、メモが増減しない限りバイト単位で安定する。
+    let note_lines: Vec<String> = notes
+        .iter()
+        .map(|n| {
+            let sid = n.short_id.as_deref().unwrap_or(&n.id);
+            format!("- [{sid}] {}", truncate_chars(&n.title, UNIT_TITLE_MAX_CHARS))
+        })
+        .collect();
+    let note_lines = take_within_budget(note_lines, NOTE_BLOCK_MAX_CHARS);
+    let hidden_notes = notes.len().saturating_sub(note_lines.len());
+
     let mut out = String::new();
     out.push_str(
         "[Memory Index] (your long-term memory; retrieve_memory_nodes(short_id) for full logs, search_memory_index(query) to search)\n",
     );
+    if !note_lines.is_empty() {
+        out.push_str("Your notes (retrieve_memory_nodes(short_id) for the text):\n");
+        for l in &note_lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+        if hidden_notes > 0 {
+            out.push_str(&format!(
+                "  …and {hidden_notes} more notes (search_memory_index)\n"
+            ));
+        }
+    }
     if !month_lines.is_empty() {
         out.push_str("Months:\n");
         // 畳んだ月は最も古い側 = 先頭に置く。
