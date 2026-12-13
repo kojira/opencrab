@@ -102,7 +102,7 @@ fn resync_is_idempotent_and_follows_edits_and_deletes() {
     assert_eq!(sec.short_id, sid);
     assert_eq!(sec.summary, "- GPU 4 枚に減った");
     assert!(curated_fts_hits(&conn, "減った").contains(&"cursec-c1".to_string()));
-    assert!(curated_fts_hits(&conn, "GPU 8").is_empty());
+    assert!(curated_fts_hits(&conn, "\"GPU 8\"").is_empty());
 
     // 元の行が消えたら節も消える（FTS も）。カテゴリの child_count も直る。
     let parent_id = get_index_node(&conn, "cursec-c2").unwrap().unwrap().parent_id.unwrap();
