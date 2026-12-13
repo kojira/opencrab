@@ -1,8 +1,8 @@
-//! キュレーション記憶の節（D-1157 / #1145）: curated 行 → 木の節の同期。
+// ============================================
+// キュレーション記憶の節（D-1157 / #1145）: curated 行 → 木の節の同期
+// ============================================
 
-use super::*;
-
-fn curate(conn: &Connection, id: &str, category: &str, content: &str) {
+fn curate_section_source(conn: &Connection, id: &str, category: &str, content: &str) {
     upsert_curated_memory(
         conn,
         &CuratedMemoryRow {
@@ -16,7 +16,7 @@ fn curate(conn: &Connection, id: &str, category: &str, content: &str) {
     .unwrap();
 }
 
-fn fts_hits(conn: &Connection, q: &str) -> Vec<String> {
+fn curated_fts_hits(conn: &Connection, q: &str) -> Vec<String> {
     let mut stmt = conn
         .prepare("SELECT node_id FROM memory_index_fts WHERE agent_id = 'a1' AND memory_index_fts MATCH ?1")
         .unwrap();
@@ -29,10 +29,10 @@ fn fts_hits(conn: &Connection, q: &str) -> Vec<String> {
 #[test]
 fn sections_land_under_same_named_category_with_full_text() {
     let conn = setup();
-    curate(&conn, "c1", "long_term/送金ルール", "- 送金は kojira の確認を取ってから");
-    curate(&conn, "c2", "user_profile", "kojira は Asia/Tokyo");
-    curate(&conn, "c3", "daily_log/2026-08-11", "日記");
-    curate(&conn, "c4", "reflection", "ふりかえり");
+    curate_section_source(&conn, "c1", "long_term/送金ルール", "- 送金は kojira の確認を取ってから");
+    curate_section_source(&conn, "c2", "user_profile", "kojira は Asia/Tokyo");
+    curate_section_source(&conn, "c3", "daily_log/2026-08-11", "日記");
+    curate_section_source(&conn, "c4", "reflection", "ふりかえり");
 
     let out = sync_curated_sections(&conn, "a1", "2026-12-13T00:00:00Z").unwrap();
     assert_eq!(out, CuratedSyncOutcome { created: 2, updated: 0, removed: 0 });
@@ -57,7 +57,7 @@ fn sections_land_under_same_named_category_with_full_text() {
     assert!(get_index_node(&conn, "cursec-c4").unwrap().is_none());
 
     // 本文が全文検索に載る。
-    assert!(fts_hits(&conn, "確認を取って").contains(&"cursec-c1".to_string()));
+    assert!(curated_fts_hits(&conn, "確認を取って").contains(&"cursec-c1".to_string()));
     let ids = list_curated_ids_in_tree(&conn, "a1").unwrap();
     assert!(ids.contains("c1") && ids.contains("c2") && !ids.contains("c3"));
 }
@@ -65,7 +65,7 @@ fn sections_land_under_same_named_category_with_full_text() {
 #[test]
 fn reuses_existing_seeded_category_instead_of_duplicating() {
     let conn = setup();
-    curate(&conn, "c1", "long_term/vkoma", "- 進行中");
+    curate_section_source(&conn, "c1", "long_term/vkoma", "- 進行中");
     let root = ensure_category_root(&conn, "a1", "t0").unwrap();
     let seeded = insert_category_node(&conn, "a1", &root, "vkoma", "", "t0").unwrap();
     sync_curated_sections(&conn, "a1", "t1").unwrap();
@@ -84,8 +84,8 @@ fn reuses_existing_seeded_category_instead_of_duplicating() {
 #[test]
 fn resync_is_idempotent_and_follows_edits_and_deletes() {
     let conn = setup();
-    curate(&conn, "c1", "long_term/A100", "- GPU 8 枚");
-    curate(&conn, "c2", "long_term/Nostr", "- relay");
+    curate_section_source(&conn, "c1", "long_term/A100", "- GPU 8 枚");
+    curate_section_source(&conn, "c2", "long_term/Nostr", "- relay");
     sync_curated_sections(&conn, "a1", "t1").unwrap();
     let sid = get_index_node(&conn, "cursec-c1").unwrap().unwrap().short_id;
 
@@ -94,15 +94,15 @@ fn resync_is_idempotent_and_follows_edits_and_deletes() {
     assert_eq!(out.changed(), 0);
 
     // 本文の書き換え → 同じ節（同じ short_id）が更新され、FTS も新しい本文になる。
-    curate(&conn, "c1", "long_term/A100", "- GPU 4 枚に減った");
+    curate_section_source(&conn, "c1", "long_term/A100", "- GPU 4 枚に減った");
     assert!(!list_curated_ids_in_tree(&conn, "a1").unwrap().contains("c1"));
     let out = sync_curated_sections(&conn, "a1", "t3").unwrap();
     assert_eq!(out, CuratedSyncOutcome { created: 0, updated: 1, removed: 0 });
     let sec = get_index_node(&conn, "cursec-c1").unwrap().unwrap();
     assert_eq!(sec.short_id, sid);
     assert_eq!(sec.summary, "- GPU 4 枚に減った");
-    assert!(fts_hits(&conn, "減った").contains(&"cursec-c1".to_string()));
-    assert!(fts_hits(&conn, "GPU 8").is_empty());
+    assert!(curated_fts_hits(&conn, "減った").contains(&"cursec-c1".to_string()));
+    assert!(curated_fts_hits(&conn, "GPU 8").is_empty());
 
     // 元の行が消えたら節も消える（FTS も）。カテゴリの child_count も直る。
     let parent_id = get_index_node(&conn, "cursec-c2").unwrap().unwrap().parent_id.unwrap();
@@ -110,14 +110,14 @@ fn resync_is_idempotent_and_follows_edits_and_deletes() {
     let out = sync_curated_sections(&conn, "a1", "t4").unwrap();
     assert_eq!(out.removed, 1);
     assert!(get_index_node(&conn, "cursec-c2").unwrap().is_none());
-    assert!(fts_hits(&conn, "relay").is_empty());
+    assert!(curated_fts_hits(&conn, "relay").is_empty());
     assert_eq!(get_index_node(&conn, &parent_id).unwrap().unwrap().child_count, 0);
 }
 
 #[test]
 fn sections_stay_out_of_session_log_topic_queries() {
     let conn = setup();
-    curate(&conn, "c1", "long_term/A100", "- GPU");
+    curate_section_source(&conn, "c1", "long_term/A100", "- GPU");
     sync_curated_sections(&conn, "a1", "t1").unwrap();
     // キーワード補完・カテゴリ割当の対象（session_log topic）に混ざらない。
     assert!(list_topics_missing_keywords(&conn, "a1", 10).unwrap().is_empty());
