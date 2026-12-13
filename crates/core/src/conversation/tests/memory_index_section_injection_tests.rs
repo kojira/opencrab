@@ -250,4 +250,42 @@ mod memory_index_section_injection_tests {
         let tother_pos = out.find("[t-other]").unwrap();
         assert!(tother_pos > mi_pos);
     }
+    /// D-1157: キュレーション記憶の節は、本文をプロンプトから外した代わりに見出しと short_id
+    /// が [Memory Index] に並ぶ（会話ログの索引がまだ無いエージェントでも出る）。
+    #[test]
+    fn curated_notes_are_listed_by_heading_with_short_id() {
+        let conn = opencrab_db::init_memory().unwrap();
+        for (id, cat, body) in [
+            ("c1", "long_term/送金ルール", "- 確認してから送る"),
+            ("c2", "long_term/A100", "- GPU 8 枚"),
+        ] {
+            opencrab_db::queries::upsert_curated_memory(
+                &conn,
+                &opencrab_db::queries::CuratedMemoryRow {
+                    id: id.to_string(),
+                    agent_id: "a1".to_string(),
+                    category: cat.to_string(),
+                    content: body.to_string(),
+                    created_at: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        opencrab_db::queries::sync_curated_sections(&conn, "a1", "2026-12-13T00:00:00Z").unwrap();
+        let section = crate::memory_index::build_memory_index_section(&conn, "a1", "cur-sess")
+            .unwrap()
+            .expect("節だけでもセクションが出る");
+        let sid = |id: &str| {
+            opencrab_db::queries::get_index_node(&conn, id)
+                .unwrap()
+                .unwrap()
+                .short_id
+                .unwrap()
+        };
+        assert!(section.contains("Your notes"), "{section}");
+        assert!(section.contains(&format!("- [{}] 送金ルール", sid("cursec-c1"))), "{section}");
+        assert!(section.contains(&format!("- [{}] A100", sid("cursec-c2"))), "{section}");
+        // 本文はセクションに出さない（retrieve で引く）。
+        assert!(!section.contains("確認してから送る"), "{section}");
+    }
 }

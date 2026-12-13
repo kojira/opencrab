@@ -10,6 +10,7 @@ use super::*;
 
 mod category;
 mod cores;
+mod curated;
 mod rollup;
 mod search;
 mod settings;
@@ -19,6 +20,7 @@ mod units;
 
 pub use category::*;
 pub use cores::*;
+pub use curated::*;
 pub use rollup::*;
 pub use search::*;
 pub use settings::*;
