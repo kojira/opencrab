@@ -55,10 +55,8 @@ fn placement(category: &str) -> Option<(String, String)> {
     }
     let (cat, base) = if let Some(rest) = category.strip_prefix("user_profile") {
         (PROFILE_CATEGORY, rest)
-    } else if let Some(rest) = category.strip_prefix("agent_rules") {
-        (RULES_CATEGORY, rest)
     } else {
-        return None;
+        (RULES_CATEGORY, category.strip_prefix("agent_rules")?)
     };
     // 素の `user_profile` は見出しもカテゴリ名。`user_profile/<x>` は `<x>` を見出しにする。
     let heading = match base.strip_prefix('/').map(str::trim) {

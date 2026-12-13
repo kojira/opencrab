@@ -219,7 +219,10 @@ pub fn build_memory_index_section(
         .iter()
         .map(|n| {
             let sid = n.short_id.as_deref().unwrap_or(&n.id);
-            format!("- [{sid}] {}", truncate_chars(&n.title, UNIT_TITLE_MAX_CHARS))
+            format!(
+                "- [{sid}] {}",
+                truncate_chars(&n.title, UNIT_TITLE_MAX_CHARS)
+            )
         })
         .collect();
     let note_lines = take_within_budget(note_lines, NOTE_BLOCK_MAX_CHARS);
