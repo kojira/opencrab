@@ -164,7 +164,7 @@ impl Default for RepetitionGuardSettings {
 
 impl RepetitionGuardSettings {
     pub fn to_guard(&self) -> Option<opencrab_llm::RepetitionGuardConfig> {
-        self.enabled.then(|| opencrab_llm::RepetitionGuardConfig {
+        self.enabled.then_some(opencrab_llm::RepetitionGuardConfig {
             min_chars: self.min_chars,
             window_chars: self.window_chars,
             check_every_chars: self.check_every_chars,
