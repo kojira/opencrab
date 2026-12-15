@@ -226,6 +226,7 @@ pub fn build_llm_router(config: &LlmConfig) -> Result<LlmRouter> {
                     p = p.with_timeout_secs(pconfig.timeout_secs);
                 }
                 p = p.with_include_encrypted_content(pconfig.include_reasoning_encrypted_content);
+                p = p.with_repetition_guard(pconfig.repetition_guard.to_guard());
                 let p = Arc::new(p);
                 let preferred = match &image_generator {
                     None => true,

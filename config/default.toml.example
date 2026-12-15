@@ -104,6 +104,19 @@ models = ["auto", "gpt-5.2", "claude-opus-5", "claude-sonnet-5"]
 auth_file = "~/.codex/auth.json"
 default_model = "gpt-6-sol"
 reasoning_effort = "low"
+# 同じ文字ばかりになった出力（暴走）を途中で打ち切り、すぐ再試行する（D-1158）。
+# 省略時は下の値で有効。数字とそれ以外を分けて数え、数字以外の文字の散らばり
+# （エントロピー）が低すぎたら止める。数字の多い出力（SVG の座標や音符の表）は
+# min_entropy_bits だけで判定する。
+# [llm.providers.chatgpt.repetition_guard]
+# enabled = true
+# min_chars = 100                     # この文字数を超えてから判定する
+# window_chars = 800                  # 直近この文字数で測る
+# check_every_chars = 20              # この文字数ごとに測り直す
+# min_entropy_bits = 1.5              # これ未満なら止める
+# low_digit_min_entropy_bits = 3.8    # 数字が max_digit_ratio 以下なら、これ未満で止める
+# max_digit_ratio = 0.05
+# min_non_digit_chars = 50            # 窓の中の数字以外の文字がこれ未満なら判定しない
 
 [llm.aliases]
 fast = { provider = "openai", model = "claude-haiku" }

@@ -374,3 +374,26 @@
         assert_eq!(cfg.memory_condense.min_interval_minutes, 10080);
         assert_eq!(cfg.memory_condense.timeout_secs, 600);
     }
+
+    /// D-1158: the repetition guard is on by default and can be tuned or switched off per provider.
+    #[test]
+    fn repetition_guard_settings_parse_with_defaults() {
+        let cfg: LlmConfig = toml::from_str(
+            r#"
+            [providers.chatgpt]
+            [providers.tuned.repetition_guard]
+            window_chars = 600
+            [providers.off.repetition_guard]
+            enabled = false
+            "#,
+        )
+        .unwrap();
+        let default = cfg.providers["chatgpt"].repetition_guard.to_guard().unwrap();
+        assert_eq!(default.min_chars, 100);
+        assert_eq!(default.window_chars, 800);
+        assert_eq!(default.min_entropy_bits, 1.5);
+        let tuned = cfg.providers["tuned"].repetition_guard.to_guard().unwrap();
+        assert_eq!(tuned.window_chars, 600);
+        assert_eq!(tuned.low_digit_min_entropy_bits, 3.8);
+        assert!(cfg.providers["off"].repetition_guard.to_guard().is_none());
+    }

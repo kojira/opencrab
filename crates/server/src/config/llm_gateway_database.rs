@@ -115,10 +115,65 @@ pub struct ProviderConfig {
     /// 本物の OpenAI は未知パラメータとして 400 を返すので既定 false。
     #[serde(default)]
     pub anthropic_cache_control: bool,
+    /// 同じ文字ばかりになった出力を途中で打ち切る（D-1158）。`type = "chatgpt"` だけが使う。
+    /// 省略時は既定値で有効。`enabled = false` で止める。
+    #[serde(default)]
+    pub repetition_guard: RepetitionGuardSettings,
 }
 
 fn default_codex_timeout() -> u64 {
     300
+}
+
+/// `[llm.providers.<name>.repetition_guard]`（D-1158）。既定値は本番の記録（普通の出力
+/// 17,305 件、SVG・音符 586 件、暴走 20 件）で、普通の出力と SVG・音符を止めずに暴走を
+/// すべて止める値として選んだ。
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct RepetitionGuardSettings {
+    pub enabled: bool,
+    /// この文字数を超えてから判定を始める。
+    pub min_chars: usize,
+    /// 直近この文字数で文字の散らばりを測る。
+    pub window_chars: usize,
+    /// この文字数ごとに測り直す。
+    pub check_every_chars: usize,
+    /// 数字以外の文字のエントロピー（ビット）がこれ未満なら止める。
+    pub min_entropy_bits: f64,
+    /// 数字の割合が `max_digit_ratio` 以下で、エントロピーがこれ未満なら止める。
+    pub low_digit_min_entropy_bits: f64,
+    pub max_digit_ratio: f64,
+    /// 窓の中の数字以外の文字がこれ未満なら判定しない。
+    pub min_non_digit_chars: usize,
+}
+
+impl Default for RepetitionGuardSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_chars: 100,
+            window_chars: 800,
+            check_every_chars: 20,
+            min_entropy_bits: 1.5,
+            low_digit_min_entropy_bits: 3.8,
+            max_digit_ratio: 0.05,
+            min_non_digit_chars: 50,
+        }
+    }
+}
+
+impl RepetitionGuardSettings {
+    pub fn to_guard(&self) -> Option<opencrab_llm::RepetitionGuardConfig> {
+        self.enabled.then_some(opencrab_llm::RepetitionGuardConfig {
+            min_chars: self.min_chars,
+            window_chars: self.window_chars,
+            check_every_chars: self.check_every_chars,
+            min_entropy_bits: self.min_entropy_bits,
+            low_digit_min_entropy_bits: self.low_digit_min_entropy_bits,
+            max_digit_ratio: self.max_digit_ratio,
+            min_non_digit_chars: self.min_non_digit_chars,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]

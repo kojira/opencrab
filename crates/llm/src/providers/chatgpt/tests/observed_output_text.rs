@@ -301,3 +301,61 @@ fn observer_skips_items_before_first_text_and_freezes_after_it() {
         .collect();
     assert_eq!(forwarded, "やあ。");
 }
+
+fn args_delta_line(text: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        serde_json::json!({"type": "response.function_call_arguments.delta", "delta": text})
+    )
+}
+
+fn test_guard() -> crate::repetition_guard::RepetitionGuardConfig {
+    crate::repetition_guard::RepetitionGuardConfig {
+        min_chars: 100,
+        window_chars: 800,
+        check_every_chars: 20,
+        min_entropy_bits: 1.5,
+        low_digit_min_entropy_bits: 3.8,
+        max_digit_ratio: 0.05,
+        min_non_digit_chars: 50,
+    }
+}
+
+/// D-1158: a tool-call argument that degenerates into a loop is abandoned while the server is
+/// still sending, instead of waiting for the read timeout.
+#[tokio::test]
+async fn repetitive_arguments_are_abandoned_before_the_body_ends() {
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let looping: String = (0..300).map(|_| args_delta_line("以上。終了。")).collect();
+    let mut response = ObservedMockResponse::sse(&looping, &completed_line("x"));
+    response.hold = Some(release_rx);
+    let base_url = spawn_observed_mock(vec![response]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = observed_provider(base_url, &dir).with_repetition_guard(Some(test_guard()));
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        provider.chat_completion_with_history(chat_request()),
+    )
+    .await
+    .expect("must not wait for the held body");
+    let err = result.expect_err("a repetitive output must be an error");
+    assert!(err.to_string().contains("repetitive"), "{err:#}");
+}
+
+/// D-1158: an ordinary response passes through the guard unchanged.
+#[tokio::test]
+async fn guarded_call_returns_ordinary_response() {
+    let sse = format!("{}{}", delta_line("見ます。"), completed_line("見ます。"));
+    let base_url = spawn_observed_mock(vec![ObservedMockResponse::sse(&sse, "")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = observed_provider(base_url, &dir).with_repetition_guard(Some(test_guard()));
+    let exchange = provider
+        .chat_completion_with_history(chat_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        exchange.response.choices[0].message.text_content(),
+        Some("見ます。")
+    );
+}

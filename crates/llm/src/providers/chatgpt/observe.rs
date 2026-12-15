@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::providers::sse::line_stream;
+use crate::repetition_guard::{RepetitionGuard, RepetitionGuardConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForwardState {
@@ -62,19 +63,46 @@ impl OutputTextObserver {
     }
 }
 
+/// Generated text of one SSE line that the repetition guard watches (D-1158): output text and
+/// tool-call argument deltas.
+fn generated_text(line: &str) -> Option<String> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let parsed: Value = serde_json::from_str(data).ok()?;
+    match parsed["type"].as_str()? {
+        "response.output_text.delta" | "response.function_call_arguments.delta" => {
+            parsed["delta"].as_str().map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 /// Reads a successful SSE body line by line, forwards first-item deltas to `sink`, and returns
 /// the body text (lines joined with `\n`, which `parse_exchange` reads line by line).
+///
+/// D-1158: with a `guard`, the generated text is checked as it arrives and the read is abandoned
+/// with an error once it has become repetitive, so the router retries at once instead of after the
+/// read timeout.
 pub(super) async fn read_observed_body(
     resp: reqwest::Response,
-    sink: &OutputTextSink,
+    sink: Option<&OutputTextSink>,
+    guard: Option<RepetitionGuardConfig>,
 ) -> Result<String> {
     let mut lines = line_stream(resp.bytes_stream());
     let mut observer = OutputTextObserver::new();
+    let mut guard = guard.map(RepetitionGuard::new);
     let mut body = String::new();
     while let Some(line) = lines.next().await {
         let line = line.context("ChatGPT: failed to read response body")?;
-        if let Some(delta) = observer.observe_line(&line) {
-            sink(OutputTextEvent::Delta(delta));
+        if let Some(sink) = sink {
+            if let Some(delta) = observer.observe_line(&line) {
+                sink(OutputTextEvent::Delta(delta));
+            }
+        }
+        if let (Some(guard), Some(text)) = (guard.as_mut(), generated_text(&line)) {
+            if let Some(stop) = guard.push(&text) {
+                tracing::warn!(%stop, "ChatGPT: repetitive output; abandoning the response");
+                anyhow::bail!("ChatGPT: {stop}");
+            }
         }
         body.push_str(&line);
         body.push('\n');
