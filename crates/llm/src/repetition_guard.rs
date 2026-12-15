@@ -118,7 +118,9 @@ impl RepetitionGuard {
 
     fn due(&self) -> bool {
         self.total >= self.config.min_chars
-            && self.total.is_multiple_of(self.config.check_every_chars.max(1))
+            && self
+                .total
+                .is_multiple_of(self.config.check_every_chars.max(1))
     }
 
     fn check(&self) -> Option<RepetitionStop> {
