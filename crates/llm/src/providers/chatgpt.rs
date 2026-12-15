@@ -8,6 +8,7 @@ use std::time::Duration;
 use tracing::debug;
 
 use crate::message::*;
+use crate::repetition_guard::RepetitionGuardConfig;
 use crate::traits::{LlmProvider, ModelInfo};
 
 const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api";
@@ -48,6 +49,8 @@ pub struct ChatGptProvider {
     /// テレメトリ用の表示名（既定は形式名 "chatgpt"）。ルーティングキーは
     /// router 登録時に別途決まる。
     name: String,
+    /// D-1158: 同じ文字ばかりになった出力を途中で打ち切る設定。`None` なら見張らない。
+    repetition_guard: Option<RepetitionGuardConfig>,
 }
 
 impl Default for ChatGptProvider {
@@ -71,6 +74,7 @@ impl ChatGptProvider {
             imagegen_client: build_client(imagegen::IMAGEGEN_TIMEOUT_SECS),
             imagegen_timeout_secs: imagegen::IMAGEGEN_TIMEOUT_SECS,
             name: "chatgpt".to_string(),
+            repetition_guard: None,
         }
     }
 
@@ -129,6 +133,13 @@ impl ChatGptProvider {
 
     pub fn with_include_encrypted_content(mut self, v: bool) -> Self {
         self.include_encrypted_content = v;
+        self
+    }
+
+    /// 同じ文字ばかりになった出力を途中で打ち切り、エラーとして返す（D-1158）。
+    /// router がそのエラーをリトライする。
+    pub fn with_repetition_guard(mut self, guard: Option<RepetitionGuardConfig>) -> Self {
+        self.repetition_guard = guard;
         self
     }
 }

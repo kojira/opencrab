@@ -316,16 +316,16 @@ impl ChatGptProvider {
                 .context("ChatGPT API request failed")?;
 
             let status = resp.status();
-            // D-1083: only a 2xx body of an observed call is read incrementally; error bodies and
-            // unobserved calls are read whole as before.
-            let text = match sink {
-                Some(sink) if status.is_success() => {
-                    self::observe::read_observed_body(resp, sink).await?
-                }
-                _ => resp
-                    .text()
+            // D-1083 / D-1158: a 2xx body is read incrementally so that the output text can be
+            // forwarded (observed calls) and a repetitive output abandoned early. Error bodies are
+            // read whole.
+            let text = if status.is_success() && (sink.is_some() || self.repetition_guard.is_some())
+            {
+                self::observe::read_observed_body(resp, sink, self.repetition_guard.clone()).await?
+            } else {
+                resp.text()
                     .await
-                    .context("ChatGPT: failed to read response body")?,
+                    .context("ChatGPT: failed to read response body")?
             };
 
             tracing::warn!(status = %status, body_len = text.len(), "ChatGPT chat_completion response received");
