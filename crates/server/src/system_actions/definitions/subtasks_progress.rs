@@ -31,6 +31,18 @@ fn spawn_subtask_definition() -> GatewayActionDef {
                             "type": "string",
                             "description": "サブタスクのラベル（通知の表示用。省略時はtask先頭を使用）"
                         },
+                        "model": {
+                            "type": "string",
+                            "description": "サブタスクで使うモデル（provider:model または一覧で一意なモデル名。選べるのは get_system_info の selectable_models）。このサブタスクの中だけで使い、親の会話のモデルは変えない。省略時は親の会話のモデル"
+                        },
+                        "reasoning_effort": {
+                            "type": "string",
+                            "description": "サブタスクの思考の強さ（例: none, low, medium, high, xhigh）。このサブタスクの中だけで使う。省略時は親の会話の強さ"
+                        },
+                        "inherit_context": {
+                            "type": "boolean",
+                            "description": "true なら親の会話の履歴をサブタスクの最初の入力に入れ、その後に task を続ける（サブタスクのモデルの会話予算の範囲で）。省略時 false（task だけを渡す）"
+                        },
                     },
                     "required": ["task"]
                 }),

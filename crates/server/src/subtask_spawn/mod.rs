@@ -23,6 +23,7 @@
 //! - **開始ゲート**: 登録簿へ insert し終えるまでタスク本体を走らせない。
 //! - **ネスト禁止**: sub-engine の許可リストに `spawn_subtask` を含めない。
 
+mod choice;
 mod spawn;
 mod sub_prompt;
 mod timeout_text;

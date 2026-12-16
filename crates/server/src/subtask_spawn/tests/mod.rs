@@ -16,3 +16,4 @@ include!("support.rs");
 include!("timeout_text.rs");
 include!("lifecycle.rs");
 include!("run_env.rs");
+include!("choice.rs");
