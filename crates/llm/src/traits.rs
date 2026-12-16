@@ -111,6 +111,12 @@ pub trait LlmProvider: Send + Sync {
         true
     }
 
+    /// D-1160: how long one attempt may go without receiving anything before the provider abandons
+    /// it with an error (which the router retries). `None` = the provider has no such limit.
+    fn stall_timeout_secs(&self) -> Option<u64> {
+        None
+    }
+
     /// Check if the provider's API endpoint is reachable.
     async fn health_check(&self) -> Result<bool> {
         Ok(true)

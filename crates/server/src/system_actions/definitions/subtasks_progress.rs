@@ -25,7 +25,7 @@ fn spawn_subtask_definition() -> GatewayActionDef {
                         },
                         "timeout_secs": {
                             "type": "integer",
-                            "description": "タイムアウト秒数（省略時1800秒）"
+                            "description": "タイムアウト秒数（省略時1800秒）。使うモデルが止まった応答を諦めてやり直す時間より短い値は、その時間まで延ばす"
                         },
                         "label": {
                             "type": "string",

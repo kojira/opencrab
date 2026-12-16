@@ -381,3 +381,45 @@ async fn observed_retry_without_forwarded_deltas_sends_no_reset() {
         .is_err());
     assert!(events.lock().unwrap().is_empty());
 }
+
+/// A provider whose attempts give up after `stall` seconds without data (D-1160).
+struct StallLimitedProvider {
+    stall: Option<u64>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for StallLimitedProvider {
+    fn name(&self) -> &str {
+        "stally"
+    }
+    async fn available_models(&self) -> anyhow::Result<Vec<crate::traits::ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn chat_completion(&self, _request: ChatRequest) -> anyhow::Result<ChatResponse> {
+        anyhow::bail!("unused")
+    }
+    fn stall_timeout_secs(&self) -> Option<u64> {
+        self.stall
+    }
+}
+
+/// D-1160: the give-up-and-retry time of a model is every attempt's stall limit plus the backoff
+/// between attempts, derived from the provider's setting and the router's retry count.
+#[test]
+fn stalled_retry_secs_covers_every_attempt_and_backoff() {
+    let mut router = LlmRouter::new();
+    router.add_provider(Arc::new(StallLimitedProvider { stall: Some(30) }));
+    let backoff: u64 = (1..MAX_RETRIES)
+        .map(|a| BACKOFF_BASE_MS * 2u64.pow(a - 1))
+        .sum::<u64>()
+        .div_ceil(1000);
+    assert_eq!(
+        router.stalled_retry_secs("stally:gpt"),
+        Some(30 * u64::from(MAX_RETRIES) + backoff)
+    );
+    assert_eq!(router.stalled_retry_secs("unknown:gpt"), None);
+
+    let mut router = LlmRouter::new();
+    router.add_provider(Arc::new(StallLimitedProvider { stall: None }));
+    assert_eq!(router.stalled_retry_secs("stally:gpt"), None);
+}

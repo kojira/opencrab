@@ -359,3 +359,58 @@ async fn guarded_call_returns_ordinary_response() {
         Some("見ます。")
     );
 }
+
+/// D-1160: a response that stops sending anything is abandoned after the stall limit, so the
+/// router can retry it, instead of waiting for the read timeout.
+#[tokio::test]
+async fn a_stalled_response_is_abandoned_after_the_stall_limit() {
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut response = ObservedMockResponse::sse(&delta_line("考え中"), &completed_line("x"));
+    response.hold = Some(release_rx);
+    let base_url = spawn_observed_mock(vec![response]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = observed_provider(base_url, &dir).with_stall_timeout_secs(Some(1));
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        provider.chat_completion_with_history(chat_request()),
+    )
+    .await
+    .expect("must not wait for the held body");
+    let err = result.expect_err("a stalled response must be an error");
+    assert!(err.to_string().contains("stalled"), "{err:#}");
+}
+
+/// D-1160: keep-alive comments count as something received; a slow response that keeps sending
+/// them is not abandoned.
+#[tokio::test]
+async fn keep_alives_keep_a_slow_response_alive() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_observed_mock_request(&mut sock).await;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+        sock.write_all(head.as_bytes()).await.unwrap();
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            sock.write_all(b": keep-alive\n\n").await.unwrap();
+            sock.flush().await.unwrap();
+        }
+        let rest = format!("{}{}", delta_line("できた。"), completed_line("できた。"));
+        sock.write_all(rest.as_bytes()).await.unwrap();
+        let _ = sock.shutdown().await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let provider =
+        observed_provider(format!("http://{addr}"), &dir).with_stall_timeout_secs(Some(1));
+    let exchange = provider
+        .chat_completion_with_history(chat_request())
+        .await
+        .expect("a response that keeps sending keep-alives must complete");
+    assert_eq!(
+        exchange.response.choices[0].message.text_content(),
+        Some("できた。")
+    );
+}

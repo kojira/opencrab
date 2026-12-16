@@ -45,7 +45,7 @@ pub async fn spawn_subtask(
         return err("spawn_subtask: 'task' argument is required".to_string());
     };
     let task = task.to_string();
-    let timeout_secs = args
+    let requested_timeout_secs = args
         .get("timeout_secs")
         .and_then(|v| v.as_u64())
         .unwrap_or(DEFAULT_TIMEOUT_SECS);
@@ -77,6 +77,14 @@ pub async fn spawn_subtask(
         Ok(choice) => choice,
         Err(msg) => return err(msg),
     };
+    // D-1160: a time limit shorter than the LLM's own give-up-and-retry time cut the sub-run off
+    // before a stalled response was retried. Raise it to that floor and say so in the result.
+    let timeout_floor_secs = state
+        .llm_router
+        .get()
+        .stalled_retry_secs(&choice.model)
+        .unwrap_or(0);
+    let timeout_secs = requested_timeout_secs.max(timeout_floor_secs);
 
     let depth = ctx.depth + 1;
     // 親ターンの呼び出し元。sub-engine の実行 caller にも、決着後に親会話を resume
@@ -342,14 +350,38 @@ pub async fn spawn_subtask(
 
     GatewayActionResult {
         success: true,
-        data: Some(json!({
-            "status": "spawned",
-            "subtask_id": subtask_id,
-            "session_id": sub_session_id,
-            "spawned_at": spawned_at,
-        })),
+        data: Some(spawned_data(
+            &subtask_id,
+            &sub_session_id,
+            &spawned_at,
+            requested_timeout_secs,
+            timeout_secs,
+        )),
         error: None,
     }
+}
+
+/// The `spawned` result. When the time limit was raised to the floor (D-1160), it says so.
+pub(super) fn spawned_data(
+    subtask_id: &str,
+    sub_session_id: &str,
+    spawned_at: &str,
+    requested_timeout_secs: u64,
+    timeout_secs: u64,
+) -> serde_json::Value {
+    let mut data = json!({
+        "status": "spawned",
+        "subtask_id": subtask_id,
+        "session_id": sub_session_id,
+        "spawned_at": spawned_at,
+        "timeout_secs": timeout_secs,
+    });
+    if timeout_secs > requested_timeout_secs {
+        data["timeout_note"] = json!(format!(
+            "指定の {requested_timeout_secs} 秒は、このモデルが止まった応答を諦めてやり直す時間より短いので、{timeout_secs} 秒にしました。"
+        ));
+    }
+    data
 }
 
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {

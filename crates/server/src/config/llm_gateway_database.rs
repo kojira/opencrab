@@ -119,6 +119,15 @@ pub struct ProviderConfig {
     /// 省略時は既定値で有効。`enabled = false` で止める。
     #[serde(default)]
     pub repetition_guard: RepetitionGuardSettings,
+    /// 応答が何も届かない（サーバの keep-alive も無い）まま この秒数たったら諦めて、router の
+    /// リトライに回す（D-1160）。`type = "chatgpt"` だけが使う。0 で見張らない。既定は実測
+    /// （長考中も 5 秒ごとに keep-alive が届き、最大の間隔は 5.0 秒）の 6 倍。
+    #[serde(default = "default_stall_timeout")]
+    pub stall_timeout_secs: u64,
+}
+
+fn default_stall_timeout() -> u64 {
+    30
 }
 
 fn default_codex_timeout() -> u64 {
