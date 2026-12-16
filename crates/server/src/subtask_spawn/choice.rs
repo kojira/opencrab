@@ -46,13 +46,19 @@ pub(super) async fn resolve(
                         catalog.models.join(", ")
                     )
                 })?;
-            let conn = state.db.lock().map_err(|_| "spawn_subtask: db lock failed")?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "spawn_subtask: db lock failed")?;
             crate::process::check_agent_model_change(&conn, None, Some(&canonical), true)
                 .map_err(|e| format!("spawn_subtask: model '{canonical}' は使えません: {e}"))?;
             canonical
         }
         None => {
-            let conn = state.db.lock().map_err(|_| "spawn_subtask: db lock failed")?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "spawn_subtask: db lock failed")?;
             parent_model(&conn, agent_id, parent_session_id, &state.default_model())
                 .map_err(|e| format!("spawn_subtask: 親の会話のモデルを読めません: {e}"))?
         }
@@ -61,7 +67,10 @@ pub(super) async fn resolve(
     let reasoning_effort = match string_arg(args, "reasoning_effort") {
         Some(effort) => Some(effort.to_string()),
         None => {
-            let conn = state.db.lock().map_err(|_| "spawn_subtask: db lock failed")?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "spawn_subtask: db lock failed")?;
             opencrab_db::queries::effective_reasoning_effort_for_session(
                 &conn,
                 agent_id,
@@ -119,7 +128,10 @@ fn parent_context(
     parent_session_id: &str,
     model: &str,
 ) -> Result<String, String> {
-    let conn = state.db.lock().map_err(|_| "spawn_subtask: db lock failed")?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "spawn_subtask: db lock failed")?;
     let functions_tokens = crate::process::core_functions_tokens()
         .map_err(|e| format!("spawn_subtask: 会話を引き継げません: {e}"))?;
     let env = crate::process::resolve_agent_request_envelope(crate::process::RequestEnvelopeArgs {
