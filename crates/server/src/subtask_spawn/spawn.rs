@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 
-use super::{sub_prompt::sub_system_prompt, timeout_text::timeout_result_text};
+use super::{choice, sub_prompt::sub_system_prompt, timeout_text::timeout_result_text};
 
 /// `timeout_secs` 省略時の既定（旧 Discord 実装と同一）。
 const DEFAULT_TIMEOUT_SECS: u64 = 1800;
@@ -71,6 +71,13 @@ pub async fn spawn_subtask(
     let registry = registry.clone();
 
     let agent_id = ctx.agent_id.clone();
+    // D-1159: model / reasoning effort follow the parent conversation unless the agent names
+    // them; `inherit_context` hands the parent conversation to the sub-run.
+    let choice = match choice::resolve(state, &agent_id, &parent_session_id, args).await {
+        Ok(choice) => choice,
+        Err(msg) => return err(msg),
+    };
+
     let depth = ctx.depth + 1;
     // 親ターンの呼び出し元。sub-engine の実行 caller にも、決着後に親会話を resume
     // する登録簿の caller にも、この同一の値を使う（#333）。両者が食い違うと、実行時に
@@ -95,6 +102,9 @@ pub async fn spawn_subtask(
             "parent_session_id": parent_session_id,
             "depth": depth,
             "subtask_id": subtask_id,
+            "model": choice.model,
+            "reasoning_effort": choice.reasoning_effort,
+            "inherit_context": choice.inherited_context.is_some(),
         });
         let session = opencrab_db::queries::SessionRow {
             id: sub_session_id.clone(),
@@ -110,6 +120,16 @@ pub async fn spawn_subtask(
             metadata_json: Some(meta.to_string()),
         };
         opencrab_db::queries::insert_session(&conn, &session).ok();
+        // D-1159: the sub-run reads its effort from its own session (session > agent).
+        if let Some(effort) = choice.reasoning_effort.as_deref() {
+            opencrab_db::queries::set_session_reasoning_effort(
+                &conn,
+                &sub_session_id,
+                opencrab_db::queries::SessionEffortSlot::Default,
+                Some(effort),
+            )
+            .ok();
+        }
 
         let spawned = opencrab_core::history::Event::System {
             content: json!({
@@ -143,7 +163,8 @@ pub async fn spawn_subtask(
     let lifecycle = opencrab_actions::SubtaskLifecycle::new();
 
     let run_state = state.clone();
-    let run_task = task.clone();
+    let run_task = choice::first_input(&task, choice.inherited_context.as_deref());
+    let run_model = choice.model.clone();
     let run_agent_id = agent_id.clone();
     let run_sub_session_id = sub_session_id.clone();
     let run_parent_session_id = parent_session_id.clone();
@@ -185,7 +206,8 @@ pub async fn spawn_subtask(
             // `from` は親より強い identity を生まないので昇格経路にはならない。
             run_caller,
         )
-        .with_depth(depth);
+        .with_depth(depth)
+        .with_pinned_model(run_model);
         // 親と同一の登録簿・完了受け口を渡す。sub-engine の `report_progress` は
         // ここから自分自身のエントリを引き、進捗を親セッションへ再注入する。
         let mut req = req
