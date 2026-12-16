@@ -51,6 +51,8 @@ pub struct ChatGptProvider {
     name: String,
     /// D-1158: 同じ文字ばかりになった出力を途中で打ち切る設定。`None` なら見張らない。
     repetition_guard: Option<RepetitionGuardConfig>,
+    /// D-1160: 応答が何も届かない（keep-alive も無い）まま この秒数たったら諦める。`None` なら見張らない。
+    stall_timeout_secs: Option<u64>,
 }
 
 impl Default for ChatGptProvider {
@@ -75,6 +77,7 @@ impl ChatGptProvider {
             imagegen_timeout_secs: imagegen::IMAGEGEN_TIMEOUT_SECS,
             name: "chatgpt".to_string(),
             repetition_guard: None,
+            stall_timeout_secs: None,
         }
     }
 
@@ -140,6 +143,13 @@ impl ChatGptProvider {
     /// router がそのエラーをリトライする。
     pub fn with_repetition_guard(mut self, guard: Option<RepetitionGuardConfig>) -> Self {
         self.repetition_guard = guard;
+        self
+    }
+
+    /// 応答が何も届かないまま `secs` 秒たったら諦めてエラーにする（D-1160）。router が
+    /// そのエラーをリトライする。`None` で見張らない。
+    pub fn with_stall_timeout_secs(mut self, secs: Option<u64>) -> Self {
+        self.stall_timeout_secs = secs.filter(|s| *s > 0);
         self
     }
 }

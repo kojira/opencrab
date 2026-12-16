@@ -235,3 +235,17 @@ async fn inherit_context_hands_the_parent_conversation_to_the_subtask() {
     assert!(res.success, "spawn_subtask: {:?}", res.error);
     assert!(!calls[0].text.contains("ぺんぎん"), "{}", calls[0].text);
 }
+
+/// D-1160: a time limit shorter than the model's give-up-and-retry time is raised to it and the
+/// result says so; a longer one is kept.
+#[test]
+fn a_short_time_limit_is_raised_and_reported() {
+    let raised = super::spawn::spawned_data("id", "subtask-id", "t", 180, 93);
+    assert_eq!(raised["timeout_secs"], 93);
+    assert!(raised.get("timeout_note").is_none());
+
+    let raised = super::spawn::spawned_data("id", "subtask-id", "t", 60, 93);
+    assert_eq!(raised["timeout_secs"], 93);
+    let note = raised["timeout_note"].as_str().unwrap();
+    assert!(note.contains("60") && note.contains("93"), "{note}");
+}

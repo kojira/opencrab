@@ -82,16 +82,37 @@ fn generated_text(line: &str) -> Option<String> {
 /// D-1158: with a `guard`, the generated text is checked as it arrives and the read is abandoned
 /// with an error once it has become repetitive, so the router retries at once instead of after the
 /// read timeout.
+///
+/// D-1160: with a `stall` limit, a response that sends nothing at all (not even the server's
+/// keep-alive comments) for that long is abandoned with an error, so the router retries it.
 pub(super) async fn read_observed_body(
     resp: reqwest::Response,
     sink: Option<&OutputTextSink>,
     guard: Option<RepetitionGuardConfig>,
+    stall: Option<Duration>,
 ) -> Result<String> {
     let mut lines = line_stream(resp.bytes_stream());
     let mut observer = OutputTextObserver::new();
     let mut guard = guard.map(RepetitionGuard::new);
     let mut body = String::new();
-    while let Some(line) = lines.next().await {
+    loop {
+        let next = match stall {
+            Some(limit) => match tokio::time::timeout(limit, lines.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    tracing::warn!(
+                        stall_secs = limit.as_secs(),
+                        "ChatGPT: response stalled; abandoning it"
+                    );
+                    anyhow::bail!(
+                        "ChatGPT: response stalled (nothing received for {}s)",
+                        limit.as_secs()
+                    );
+                }
+            },
+            None => lines.next().await,
+        };
+        let Some(line) = next else { break };
         let line = line.context("ChatGPT: failed to read response body")?;
         if let Some(sink) = sink {
             if let Some(delta) = observer.observe_line(&line) {

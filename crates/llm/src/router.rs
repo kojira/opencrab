@@ -189,6 +189,18 @@ impl LlmRouter {
         )
     }
 
+    /// D-1160: the longest time the calls to `model_or_alias` take to give up on stalled responses
+    /// through every retry: each attempt's stall limit plus the backoff between attempts. `None`
+    /// when the provider has no stall limit (or the model does not resolve).
+    pub fn stalled_retry_secs(&self, model_or_alias: &str) -> Option<u64> {
+        let (provider_name, _) = self.resolve_model(model_or_alias).ok()?;
+        let stall = self.providers.get(&provider_name)?.stall_timeout_secs()?;
+        let backoff_ms: u64 = (1..MAX_RETRIES)
+            .map(|attempt| BACKOFF_BASE_MS * 2u64.pow(attempt - 1))
+            .sum();
+        Some(stall * u64::from(MAX_RETRIES) + backoff_ms.div_ceil(1000))
+    }
+
     /// Resolve a model alias.
     /// Returns (provider_name, model_name).
     /// If the input contains ":", it's treated as "provider:model".

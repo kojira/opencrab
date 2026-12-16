@@ -13,6 +13,10 @@ impl LlmProvider for ChatGptProvider {
         false
     }
 
+    fn stall_timeout_secs(&self) -> Option<u64> {
+        self.stall_timeout_secs
+    }
+
     async fn available_models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![
             // GPT-5.6 系（gpt-5.6 は Sol にエイリアス）。codex CLI と同じ
@@ -307,21 +311,33 @@ impl ChatGptProvider {
         // 例外: 401 だけはトークンリフレッシュがプロバイダの能力なので、ここで
         // 1回だけリフレッシュ→再送する（router は auth エラーをリトライしない）。
         let mut refreshed = false;
+        let stall = self.stall_timeout_secs.map(Duration::from_secs);
         let (status, text) = loop {
-            let resp = self
+            let send = self
                 .request_builder("codex/responses", &token, &account_id)
                 .json(&body)
-                .send()
-                .await
-                .context("ChatGPT API request failed")?;
+                .send();
+            // D-1160: the response headers are subject to the same stall limit as the body.
+            let resp = match stall {
+                Some(limit) => tokio::time::timeout(limit, send).await.map_err(|_| {
+                    anyhow::anyhow!(
+                        "ChatGPT: response stalled (no response headers for {}s)",
+                        limit.as_secs()
+                    )
+                })?,
+                None => send.await,
+            }
+            .context("ChatGPT API request failed")?;
 
             let status = resp.status();
             // D-1083 / D-1158: a 2xx body is read incrementally so that the output text can be
             // forwarded (observed calls) and a repetitive output abandoned early. Error bodies are
             // read whole.
-            let text = if status.is_success() && (sink.is_some() || self.repetition_guard.is_some())
+            let text = if status.is_success()
+                && (sink.is_some() || self.repetition_guard.is_some() || stall.is_some())
             {
-                self::observe::read_observed_body(resp, sink, self.repetition_guard.clone()).await?
+                self::observe::read_observed_body(resp, sink, self.repetition_guard.clone(), stall)
+                    .await?
             } else {
                 resp.text()
                     .await
