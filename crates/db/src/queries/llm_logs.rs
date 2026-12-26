@@ -225,46 +225,66 @@ pub fn list_llm_log_months(conn: &Connection) -> Result<Vec<(String, i64)>> {
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.into())
 }
 
-/// 指定月（`YYYY-MM`）に属する `llm_logs` 行を、時刻昇順（同時刻は id 昇順）で全件返す。
+/// 指定月（`YYYY-MM`）に属する `llm_logs` 行の **id だけ**を、時刻昇順（同時刻は id 昇順）で返す。
 ///
-/// アーカイブ時に「書き出す行の実体」を確定させるための読み出し。ここで得た行を
-/// そのまま zip に書き、**検証後にこの行の id だけ**を削除する（月の述語で消さない）。
-pub fn list_llm_logs_for_month(conn: &Connection, month: &str) -> Result<Vec<LlmLogRow>> {
+/// アーカイブ時に「書き出す行」を確定させるための読み出し。本文（プロンプト全文）は
+/// 1 か月で数 GB になるので、ここでは id だけを持ち、本文は [`list_llm_logs_by_ids`] で
+/// 少しずつ読む（D-1165）。**検証後にこの id だけ**を削除する（月の述語で消さない）。
+pub fn list_llm_log_ids_for_month(conn: &Connection, month: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
+        "SELECT id FROM llm_logs
+         WHERE substr(COALESCE(requested_at, created_at), 1, 7) = ?1
+         ORDER BY COALESCE(requested_at, created_at) ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![month], |row| row.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.into())
+}
+
+/// 指定 id 群の `llm_logs` 行を、**渡した id の順**で返す（無くなった id は飛ばす）。
+///
+/// アーカイブが本文を少しずつ読むための読み出し（D-1165）。呼び出し側が件数を絞る。
+pub fn list_llm_logs_by_ids(conn: &Connection, ids: &[String]) -> Result<Vec<LlmLogRow>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!(
         "SELECT id, agent_id, session_id, model, prompt, response, tool_calls,
                 latency_ms, prompt_tokens, completion_tokens, total_tokens,
                 error_code, error_body, requested_at, trigger_message_id,
                 is_bot_iteration, cache_read_tokens, cache_creation_tokens,
                 provider_tool_history, created_at
-         FROM llm_logs
-         WHERE substr(COALESCE(requested_at, created_at), 1, 7) = ?1
-         ORDER BY COALESCE(requested_at, created_at) ASC, id ASC",
-    )?;
-    let rows = stmt.query_map(params![month], |row| {
-        Ok(LlmLogRow {
-            id: row.get(0)?,
-            agent_id: row.get(1)?,
-            session_id: row.get(2)?,
-            model: row.get(3)?,
-            prompt: row.get(4)?,
-            response: row.get(5)?,
-            tool_calls: row.get(6)?,
-            latency_ms: row.get(7)?,
-            prompt_tokens: row.get(8)?,
-            completion_tokens: row.get(9)?,
-            total_tokens: row.get(10)?,
-            error_code: row.get(11)?,
-            error_body: row.get(12)?,
-            requested_at: row.get(13)?,
-            trigger_message_id: row.get(14)?,
-            is_bot_iteration: row.get::<_, i64>(15).map(|v| v != 0).unwrap_or(false),
-            cache_read_tokens: row.get(16)?,
-            cache_creation_tokens: row.get(17)?,
-            provider_tool_history: row.get(18)?,
-            created_at: row.get(19)?,
-        })
-    })?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+         FROM llm_logs WHERE id IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut found: std::collections::HashMap<String, LlmLogRow> = stmt
+        .query_map(params_from_iter(ids.iter()), |row| {
+            Ok(LlmLogRow {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                session_id: row.get(2)?,
+                model: row.get(3)?,
+                prompt: row.get(4)?,
+                response: row.get(5)?,
+                tool_calls: row.get(6)?,
+                latency_ms: row.get(7)?,
+                prompt_tokens: row.get(8)?,
+                completion_tokens: row.get(9)?,
+                total_tokens: row.get(10)?,
+                error_code: row.get(11)?,
+                error_body: row.get(12)?,
+                requested_at: row.get(13)?,
+                trigger_message_id: row.get(14)?,
+                is_bot_iteration: row.get::<_, i64>(15).map(|v| v != 0).unwrap_or(false),
+                cache_read_tokens: row.get(16)?,
+                cache_creation_tokens: row.get(17)?,
+                provider_tool_history: row.get(18)?,
+                created_at: row.get(19)?,
+            })
+        })?
+        .map(|r| r.map(|row| (row.id.clone(), row)))
+        .collect::<Result<_, _>>()?;
+    Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
 }
 
 /// 指定 id 群の `llm_logs` 行を**単一トランザクション**で削除し、削除件数を返す。
@@ -337,10 +357,17 @@ mod archive_query_tests {
         let conn = crate::init_memory().unwrap();
         insert(&conn, "a", "2026-03-21T10:00:00+00:00");
         insert(&conn, "b", "2026-04-02T10:00:00+00:00");
-        let rows = list_llm_logs_for_month(&conn, "2026-03").unwrap();
-        assert_eq!(rows.len(), 1);
+        insert(&conn, "c", "2026-03-01T10:00:00+00:00");
+        let ids = list_llm_log_ids_for_month(&conn, "2026-03").unwrap();
+        assert_eq!(ids, vec!["c".to_string(), "a".to_string()]);
+        // 本文は渡した id の順で返り、無い id は飛ばす。
+        let rows =
+            list_llm_logs_by_ids(&conn, &["a".to_string(), "zz".to_string(), "c".to_string()])
+                .unwrap();
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "a");
         assert_eq!(rows[0].prompt, "prompt for a");
+        assert_eq!(rows[1].id, "c");
     }
 
     #[test]
