@@ -280,6 +280,7 @@ async fn profile_turn_built(
         &f.state,
         TranscriptSource::new("external", "external_response"),
         &inbound,
+        None,
         profile,
         &system,
         "",

@@ -209,8 +209,29 @@ pub fn assemble_from_snapshot(
     session_id: &str,
     agent_id: &str,
 ) -> Result<AssembledConversation, anyhow::Error> {
-    let snap = opencrab_db::queries::latest_conversation_snapshot(conn, session_id)?;
-    let history = SessionHistory::load(conn, session_id, agent_id, i64::MAX)?;
+    assemble_from_snapshot_through(conn, session_id, agent_id, i64::MAX)
+}
+
+/// D-1164: [`assemble_from_snapshot`] without the inbound speech recorded after
+/// `inbound_through` (`i64::MAX`: none hidden). The agent's own rows stay. The snapshot used is
+/// the newest one that holds no row after `inbound_through`.
+pub fn assemble_from_snapshot_through(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    inbound_through: i64,
+) -> Result<AssembledConversation, anyhow::Error> {
+    let snap = if inbound_through == i64::MAX {
+        opencrab_db::queries::latest_conversation_snapshot(conn, session_id)?
+    } else {
+        opencrab_db::queries::latest_conversation_snapshot_through(
+            conn,
+            session_id,
+            inbound_through,
+        )?
+    };
+    let history =
+        SessionHistory::load_hiding_inbound_after(conn, session_id, agent_id, i64::MAX, inbound_through)?;
     let after = snap.as_ref().map_or(i64::MIN, |s| s.through_log_id);
     let mut renderer = history.renderer();
     history.render_range(conn, &mut renderer, after, i64::MAX)?;

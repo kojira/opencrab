@@ -61,6 +61,10 @@ pub trait AgentRuntime: Send + Sync + Clone + 'static {
     ///
     /// 二重回答を防ぐ要: resume は完了本文を sink で運ばず、DB から会話を再構築する。
     /// `system_prompt` / `runtime_context_text` はこのターンの実 request と一致させる。
+    ///
+    /// D-1164: `inbound_through` hides the inbound speech recorded after that row (`None`: none
+    /// hidden). A turn shows only what arrived up to the event that started it; a later message
+    /// gets its own turn with its own caller.
     #[allow(clippy::too_many_arguments)]
     fn build_conversation_string(
         &self,
@@ -71,7 +75,13 @@ pub trait AgentRuntime: Send + Sync + Clone + 'static {
         system_prompt: &str,
         runtime_context_text: &str,
         window: Option<opencrab_core::conversation::ConversationWindow<'_>>,
+        inbound_through: Option<i64>,
     ) -> Result<String>;
+
+    /// D-1164: the newest row id of `session_id` now (0 when it has none). A said-less turn
+    /// (a subtask completion, a timed fire) reads it when its event happens, before it waits for
+    /// the session, and shows only what arrived up to then.
+    fn latest_session_log_id(&self, session_id: &str) -> Result<i64>;
 
     /// 会話車線のトークン予算（`apply_line_items` の `conversation_high`）。
     ///

@@ -30,7 +30,7 @@ pub use envelope::{
 };
 pub use error::{ContextBudgetError, CONTEXT_BUDGET_EXHAUSTED};
 pub use governor::{
-    assemble_from_snapshot, items_from_logs, take_governor_events, AssembledConversation,
+    assemble_from_snapshot, assemble_from_snapshot_through, items_from_logs, take_governor_events, AssembledConversation,
     GovernorEvent, TurnGovernor,
 };
 pub use history::SessionHistory;

@@ -1,4 +1,6 @@
-use crate::context_budget::{assemble_from_snapshot, TurnGovernor, CONTEXT_BUDGET_EXHAUSTED};
+use crate::context_budget::{
+    assemble_from_snapshot_through, TurnGovernor, CONTEXT_BUDGET_EXHAUSTED,
+};
 use crate::tokens::estimate_tokens;
 
 /// コンパクション時に最低限保持する最近のログ件数。
@@ -104,13 +106,45 @@ pub fn build_conversation_string_with_window(
     include_memory_index: bool,
     window: Option<ConversationWindow<'_>>,
 ) -> Result<String, anyhow::Error> {
+    build_conversation_string_through(
+        conn,
+        session_id,
+        agent_id,
+        conversation_high,
+        conversation_low,
+        include_memory_index,
+        window,
+        None,
+    )
+}
+
+/// D-1164: [`build_conversation_string_with_window`] without the inbound speech recorded after
+/// row `inbound_through` (`None`: nothing hidden). The agent's own rows (replies, tool rows,
+/// subtask results) are shown whenever they were recorded.
+///
+/// A turn runs with the caller of the event that started it. A message that arrived after that
+/// event (while the turn waited in the session's queue) is not this turn's to answer: it gets its
+/// own turn, with its own caller.
+#[allow(clippy::too_many_arguments)]
+pub fn build_conversation_string_through(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    agent_id: &str,
+    conversation_high: usize,
+    conversation_low: usize,
+    include_memory_index: bool,
+    window: Option<ConversationWindow<'_>>,
+    inbound_through: Option<i64>,
+) -> Result<String, anyhow::Error> {
+    let through = inbound_through.unwrap_or(i64::MAX);
     if let Some(window) = window {
-        return build_windowed_history(conn, session_id, agent_id, window);
+        return build_windowed_history(conn, session_id, agent_id, window, through);
     }
     let prefix = build_context_prefix_sections(conn, session_id, agent_id, include_memory_index);
     let (inner_budget, inner_low) =
         history_waters_after_prefix(&prefix, conversation_high, conversation_low);
-    let inner = build_conversation_inner(conn, session_id, agent_id, inner_budget, inner_low)?;
+    let inner =
+        build_conversation_inner(conn, session_id, agent_id, inner_budget, inner_low, through)?;
 
     // #691: 履歴が空（真似る対象が無い）ときは出力指示を付けない。
     let history_is_empty = inner == NO_MESSAGES_MARKER;
@@ -158,6 +192,7 @@ fn build_windowed_history(
     session_id: &str,
     agent_id: &str,
     window: ConversationWindow<'_>,
+    bound: i64,
 ) -> Result<String, anyhow::Error> {
     // #1149: the session is streamed once into an outline (refs numbered over every row); only the
     // window's rows are read whole.
@@ -168,8 +203,9 @@ fn build_windowed_history(
             pending,
         } => (high_water, pending),
     };
-    let mut history =
-        crate::context_budget::SessionHistory::load(conn, session_id, agent_id, through)?;
+    let mut history = crate::context_budget::SessionHistory::load_hiding_inbound_after(
+        conn, session_id, agent_id, through, bound,
+    )?;
     for row in pending {
         history.observe_pending(row);
     }
@@ -348,8 +384,9 @@ fn build_conversation_inner(
     agent_id: &str,
     conversation_high: usize,
     conversation_low: usize,
+    through: i64,
 ) -> Result<String, anyhow::Error> {
-    let assembled = assemble_from_snapshot(conn, session_id, agent_id)?;
+    let assembled = assemble_from_snapshot_through(conn, session_id, agent_id, through)?;
     if assembled.text == NO_MESSAGES_MARKER {
         return Ok(assembled.text);
     }

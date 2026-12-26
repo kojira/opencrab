@@ -317,6 +317,10 @@ pub(super) fn enqueue_turn<R: AgentRuntime>(
                             &runtime,
                             TranscriptSource::new("external", "external_response"),
                             &inbound,
+                            // D-1164: this turn shows what arrived up to its own said (and the
+                            // agent prelude recorded with it). A said that arrived later is
+                            // answered in its own turn, with its own caller.
+                            own_rows.iter().copied().max(),
                             model_profile,
                             &system,
                             // extgate は会話へ runtime context を前置しない（wrap は素通し）。

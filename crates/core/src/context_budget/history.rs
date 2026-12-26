@@ -80,9 +80,27 @@ impl SessionHistory {
         agent_id: &str,
         through_id: i64,
     ) -> anyhow::Result<Self> {
+        Self::load_hiding_inbound_after(conn, session_id, agent_id, through_id, i64::MAX)
+    }
+
+    /// D-1164: [`Self::load`] without the inbound speech rows (speech not by the agent) whose id
+    /// is after `inbound_through`. Hidden rows are not in the outline, so nothing renders,
+    /// numbers or compacts them.
+    pub fn load_hiding_inbound_after(
+        conn: &Connection,
+        session_id: &str,
+        agent_id: &str,
+        through_id: i64,
+        inbound_through: i64,
+    ) -> anyhow::Result<Self> {
         let mut history = Self::new(conn, session_id, agent_id);
         opencrab_db::queries::for_each_session_log_outline(conn, session_id, through_id, |log| {
-            history.observe(&log);
+            let later_inbound = log.log_type == "speech"
+                && log.id.is_some_and(|id| id > inbound_through)
+                && log.speaker_id.as_deref() != Some(agent_id);
+            if !later_inbound {
+                history.observe(&log);
+            }
             Ok(())
         })?;
         history.finish();
