@@ -64,6 +64,44 @@ pub fn latest_conversation_snapshot(
     }))
 }
 
+/// D-1164: the newest snapshot of `session_id` that holds no row after `through_log_id`.
+/// A turn bounded to the rows up to its own event must not read a snapshot that already holds
+/// later rows.
+pub fn latest_conversation_snapshot_through(
+    conn: &Connection,
+    session_id: &str,
+    through_log_id: i64,
+) -> Result<Option<ConversationSnapshotRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, compacted_conversation, through_log_id, token_count, created_at
+         FROM conversation_snapshots
+         WHERE session_id = ?1 AND through_log_id <= ?2
+         ORDER BY id DESC
+         LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![session_id, through_log_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    Ok(Some(ConversationSnapshotRow {
+        id: Some(row.get(0)?),
+        session_id: row.get(1)?,
+        compacted_conversation: row.get(2)?,
+        through_log_id: row.get(3)?,
+        token_count: row.get(4)?,
+        created_at: Some(row.get(5)?),
+    }))
+}
+
+/// D-1164: the newest row id of `session_id` (0 when it has none).
+pub fn latest_session_log_id(conn: &Connection, session_id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM memory_sessions WHERE session_id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// `through_log_id` より後の正本ログ（id ASC）。スナップショット差分の組立用。
 pub fn list_session_logs_after(
     conn: &Connection,

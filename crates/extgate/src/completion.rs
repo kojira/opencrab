@@ -188,6 +188,19 @@ async fn resume_v3_turn<R: AgentRuntime>(sink: ExtgateCompletionSink<R>, ev: Sub
     run_v3_said_less_turn(sink, ev.caller.clone(), None, ev.reply_target.clone()).await;
 }
 
+/// D-1164: the newest row of the session when a said-less turn's event happens. The turn shows
+/// inbound speech only up to it (it runs with its event's caller, not the caller of a message
+/// that arrived while it waited for the session). A failed read hides nothing.
+pub(crate) fn event_bound<R: AgentRuntime>(runtime: &R, session_id: &str) -> Option<i64> {
+    match runtime.latest_session_log_id(session_id) {
+        Ok(id) => Some(id),
+        Err(e) => {
+            tracing::warn!(session_id, "said-less turn bound: {e}");
+            None
+        }
+    }
+}
+
 /// gateway の `system_context`（Nostr の応答文脈・オーナー鍵・heartbeat 指示）を system の
 /// 末尾セグメント（リクエスト毎に変わる部分）として付ける（D-1056）。前の固定部・caller 部の
 /// プロンプトキャッシュを壊さないよう、区切りの後ろへ置く。
@@ -235,6 +248,8 @@ pub(crate) async fn run_v3_said_less_turn<R: AgentRuntime>(
 ) {
     let locks = sink.runtime.session_locks();
     let session_id = sink.session_id.clone();
+    // D-1164: read before waiting for the session (the event happens now, not when the turn runs).
+    let inbound_through = event_bound(&sink.runtime, &session_id);
     locks
         .run_serialized(&session_id, async move {
             if let Some(message) = trigger.as_deref() {
@@ -278,6 +293,7 @@ pub(crate) async fn run_v3_said_less_turn<R: AgentRuntime>(
                 &sink.runtime,
                 &sink.session_id,
                 &sink.agent_id,
+                inbound_through,
                 sink.model_profile,
                 &system,
                 "",

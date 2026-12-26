@@ -16,10 +16,11 @@ mod sanitize;
 mod tool_result_fold;
 
 pub use assembly::{
-    build_conversation_string, build_conversation_string_with_memory_index,
-    build_conversation_string_with_waters, build_conversation_string_with_window,
-    conversation_history_waters, ConversationWindow, RecentWindow, CONVERSATION_HISTORY_END,
-    CONVERSATION_HISTORY_START, NO_MESSAGES_MARKER, RECENT_MIN_USER_SPEECHES,
+    build_conversation_string, build_conversation_string_through,
+    build_conversation_string_with_memory_index, build_conversation_string_with_waters,
+    build_conversation_string_with_window, conversation_history_waters, ConversationWindow,
+    RecentWindow, CONVERSATION_HISTORY_END, CONVERSATION_HISTORY_START, NO_MESSAGES_MARKER,
+    RECENT_MIN_USER_SPEECHES,
 };
 pub use format::{format_single_log, format_single_log_with_echo, format_speech_entry};
 pub use past_summary::past_summary_omitted_notice;
@@ -74,6 +75,8 @@ include!("tests/response_only_directive_tests.rs");
 include!("tests/result_reference_tests.rs");
 #[cfg(test)]
 include!("tests/window_builder_tests.rs");
+#[cfg(test)]
+include!("tests/turn_bound_tests.rs");
 #[cfg(test)]
 include!("tests/subtask_completed_folding_tests.rs");
 #[cfg(test)]

@@ -475,6 +475,7 @@ impl AgentRuntime for AppState {
         system_prompt: &str,
         runtime_context_text: &str,
         window: Option<opencrab_core::conversation::ConversationWindow<'_>>,
+        inbound_through: Option<i64>,
     ) -> anyhow::Result<String> {
         let conn = self.db.lock().unwrap();
         let env = resolve_runtime_envelope(
@@ -486,7 +487,7 @@ impl AgentRuntime for AppState {
             system_prompt,
             runtime_context_text,
         )?;
-        process::build_conversation_string_with_window(
+        opencrab_core::conversation::build_conversation_string_through(
             &conn,
             session_id,
             agent_id,
@@ -494,7 +495,16 @@ impl AgentRuntime for AppState {
             env.conversation_low,
             process::include_memory_index(&env),
             window,
+            inbound_through,
         )
+    }
+
+    fn latest_session_log_id(&self, session_id: &str) -> anyhow::Result<i64> {
+        let conn = self
+            .db
+            .lock()
+            .map_err(|e| anyhow::anyhow!("db lock poisoned: {e}"))?;
+        opencrab_db::queries::latest_session_log_id(&conn, session_id)
     }
 
     fn context_budget_tokens(

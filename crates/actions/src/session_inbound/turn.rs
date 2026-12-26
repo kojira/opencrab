@@ -63,11 +63,14 @@ pub fn prepare_session_inbound_write(
 /// D-1085: a `Realtime` said starts a lightweight turn: the conversation is the normal rendering
 /// of the rows from the [`LIGHTWEIGHT_TURN_SPEECH_ROWS`]-th most recent speech row on (§13.1) and
 /// the run is [`RunRequest::as_lightweight`]. The system prompt is the normal one.
+/// D-1164: `inbound_through` is the row of the inbound that started this turn; inbound speech
+/// recorded after it is not shown (`None`: all shown).
 #[allow(clippy::too_many_arguments)]
 pub async fn start_session_turn<R, Wrap, Build>(
     runtime: &R,
     source: TranscriptSource,
     inbound: &NormalizedInbound<'_>,
+    inbound_through: Option<i64>,
     profile: TurnModelProfile,
     system_prompt: &str,
     runtime_context_text: &str,
@@ -90,6 +93,7 @@ where
         inbound.agent_id,
         profile,
         window,
+        inbound_through,
         system_prompt,
         runtime_context_text,
         wrap_conversation,
@@ -105,11 +109,13 @@ pub const LIGHTWEIGHT_TURN_SPEECH_ROWS: usize = 30;
 /// resume / 継続ターン（直列ロック内）。会話構築 + `run_agent_response`。
 ///
 /// inbound フックは呼ばない（受信は既に記録済み。subtask / interaction の現行どおり）。
+/// D-1164: `inbound_through` hides the inbound speech recorded after that row (`None`: none).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_session_turn<R, Wrap, Build>(
     runtime: &R,
     session_id: &str,
     agent_id: &str,
+    inbound_through: Option<i64>,
     profile: TurnModelProfile,
     system_prompt: &str,
     runtime_context_text: &str,
@@ -127,6 +133,7 @@ where
         agent_id,
         profile,
         None,
+        inbound_through,
         system_prompt,
         runtime_context_text,
         wrap_conversation,
@@ -166,6 +173,7 @@ where
                 pending,
             },
         }),
+        None,
         system_prompt,
         "",
         |raw| raw.to_string(),
@@ -181,6 +189,7 @@ async fn run_turn<R, Wrap, Build>(
     agent_id: &str,
     profile: TurnModelProfile,
     window: Option<ConversationWindow<'_>>,
+    inbound_through: Option<i64>,
     system_prompt: &str,
     runtime_context_text: &str,
     wrap_conversation: Wrap,
@@ -237,6 +246,7 @@ where
         system_prompt,
         runtime_context_text,
         window,
+        inbound_through,
     );
     let raw = match raw {
         Ok(s) => s,

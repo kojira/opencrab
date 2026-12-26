@@ -199,9 +199,17 @@ impl AgentRuntime for TestRuntime {
         _system_prompt: &str,
         _runtime_context_text: &str,
         window: Option<opencrab_core::conversation::ConversationWindow<'_>>,
+        inbound_through: Option<i64>,
     ) -> anyhow::Result<String> {
         let conn = self.db.lock().unwrap();
-        let rows = opencrab_db::queries::list_session_logs_by_session(&conn, session_id)?;
+        let rows: Vec<_> = opencrab_db::queries::list_session_logs_by_session(&conn, session_id)?
+            .into_iter()
+            .filter(|r| {
+                !(r.log_type == "speech"
+                    && r.id.zip(inbound_through).is_some_and(|(id, t)| id > t)
+                    && r.speaker_id.as_deref() != Some(r.agent_id.as_str()))
+            })
+            .collect();
         let rows = match window.map(|window| window.rows) {
             Some(opencrab_core::conversation::RecentWindow::Snapshot { high_water, pending }) => {
                 rows.into_iter()
@@ -242,6 +250,10 @@ impl AgentRuntime for TestRuntime {
     ) -> anyhow::Result<String> {
         self.turn_profiles.lock().unwrap().push(profile);
         Ok("mock:test".to_string())
+    }
+    fn latest_session_log_id(&self, session_id: &str) -> anyhow::Result<i64> {
+        let conn = self.db.lock().unwrap();
+        opencrab_db::queries::latest_session_log_id(&conn, session_id)
     }
     fn has_llm_providers(&self) -> bool {
         true
