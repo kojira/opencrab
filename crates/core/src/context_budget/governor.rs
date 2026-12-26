@@ -230,8 +230,13 @@ pub fn assemble_from_snapshot_through(
             inbound_through,
         )?
     };
-    let history =
-        SessionHistory::load_hiding_inbound_after(conn, session_id, agent_id, i64::MAX, inbound_through)?;
+    let history = SessionHistory::load_hiding_inbound_after(
+        conn,
+        session_id,
+        agent_id,
+        i64::MAX,
+        inbound_through,
+    )?;
     let after = snap.as_ref().map_or(i64::MIN, |s| s.through_log_id);
     let mut renderer = history.renderer();
     history.render_range(conn, &mut renderer, after, i64::MAX)?;
