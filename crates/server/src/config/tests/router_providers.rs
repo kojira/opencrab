@@ -396,6 +396,7 @@
         assert_eq!(tuned.window_chars, 600);
         assert_eq!(tuned.low_digit_min_entropy_bits, 3.8);
         assert!(cfg.providers["off"].repetition_guard.to_guard().is_none());
+    }
 
     /// D-1162: the request image limit defaults to 24MB and is set per endpoint (0 = no limit).
     #[test]
@@ -415,4 +416,3 @@
         assert_eq!(cfg.providers["plain"].max_request_image_mb, 24);
         assert_eq!(cfg.providers["unlimited"].max_request_image_mb, 0);
     }
-}

@@ -461,10 +461,7 @@ mod tests {
         let msg = error_message(StatusCode::PAYLOAD_TOO_LARGE, html);
         assert!(msg.starts_with("request too large"), "{msg}");
         assert!(msg.contains("PayloadTooLargeError"), "{msg}");
-        assert_eq!(
-            error_message(StatusCode::BAD_GATEWAY, ""),
-            "Bad Gateway"
-        );
+        assert_eq!(error_message(StatusCode::BAD_GATEWAY, ""), "Bad Gateway");
     }
 
     #[test]

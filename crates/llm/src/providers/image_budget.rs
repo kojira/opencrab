@@ -109,7 +109,10 @@ mod tests {
 
     #[test]
     fn the_newest_message_keeps_all_its_images() {
-        let mut messages = vec![message(vec![image(10)]), message(vec![image(30), image(30)])];
+        let mut messages = vec![
+            message(vec![image(10)]),
+            message(vec![image(30), image(30)]),
+        ];
         assert_eq!(cap_request_images(&mut messages, 20), 1);
         assert_eq!(kinds(&messages), vec![vec!["dropped"], vec!["img", "img"]]);
     }
