@@ -124,6 +124,16 @@ pub struct ProviderConfig {
     /// （長考中も 5 秒ごとに keep-alive が届き、最大の間隔は 5.0 秒）の 6 倍。
     #[serde(default = "default_stall_timeout")]
     pub stall_timeout_secs: u64,
+    /// D-1162: the most image data (MB) one request to a `type = "openai"` endpoint may carry.
+    /// Images a turn looked at are sent again on every call of the turn; beyond this, the oldest
+    /// are dropped (the newest message's images always stay). `0`: no limit. The default stays
+    /// under hermit-shell's 32MB body limit with room for the conversation.
+    #[serde(default = "default_max_request_image_mb")]
+    pub max_request_image_mb: usize,
+}
+
+fn default_max_request_image_mb() -> usize {
+    24
 }
 
 fn default_stall_timeout() -> u64 {
