@@ -129,6 +129,9 @@ pub struct OpenAiProvider {
     /// Anthropic のプロンプトキャッシュ目印を載せるか（D-1056）。hermit-shell のように
     /// OpenAI 形式を Anthropic へ中継する接続先だけで有効にする（本物の OpenAI は 400）。
     anthropic_cache_control: bool,
+    /// D-1162: the most image data (bytes of the image URLs) one request may carry; the oldest
+    /// images beyond it are dropped. `0`: no limit.
+    max_request_image_bytes: usize,
 }
 
 impl OpenAiProvider {
@@ -141,7 +144,31 @@ impl OpenAiProvider {
             reasoning_effort: None,
             name: "openai".to_string(),
             anthropic_cache_control: false,
+            max_request_image_bytes: 0,
         }
+    }
+
+    /// D-1162: limit the image data one request carries (`0`: no limit).
+    pub fn with_max_request_image_bytes(mut self, bytes: usize) -> Self {
+        self.max_request_image_bytes = bytes;
+        self
+    }
+
+    /// D-1162: drops the oldest images beyond the limit before the request is sent.
+    fn fit_images(&self, mut request: ChatRequest) -> ChatRequest {
+        let dropped = super::image_budget::cap_request_images(
+            &mut request.messages,
+            self.max_request_image_bytes,
+        );
+        if dropped > 0 {
+            tracing::warn!(
+                provider = %self.name,
+                dropped,
+                cap_bytes = self.max_request_image_bytes,
+                "dropped the oldest images to keep the request within the size limit"
+            );
+        }
+        request
     }
 
     /// Anthropic のプロンプトキャッシュ目印を載せる（D-1056。hermit 向け）。
@@ -312,6 +339,7 @@ impl LlmProvider for OpenAiProvider {
     async fn chat_completion(&self, request: ChatRequest) -> Result<ChatResponse> {
         debug!(model = %request.model, "OpenAI chat completion");
 
+        let request = self.fit_images(request);
         let body = self.build_request_body(&request);
         let resp = self
             .request_builder("chat/completions")
@@ -320,18 +348,20 @@ impl LlmProvider for OpenAiProvider {
             .await
             .context("OpenAI API request failed")?;
 
+        // D-1162: the status first. An error body need not be JSON (a proxy's 413 page).
         let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(crate::error::api_error(
+                "OpenAI",
+                status,
+                error_message(status, &text),
+            ));
+        }
         let resp_body: Value = resp
             .json()
             .await
             .context("failed to parse OpenAI response")?;
-
-        if !status.is_success() {
-            let error_msg = resp_body["error"]["message"]
-                .as_str()
-                .unwrap_or("unknown error");
-            return Err(crate::error::api_error("OpenAI", status, error_msg));
-        }
 
         Ok(super::openai_compat::parse_chat_response(&resp_body, ""))
     }
@@ -342,6 +372,7 @@ impl LlmProvider for OpenAiProvider {
     ) -> Result<BoxStream<'static, Result<ChatStreamDelta>>> {
         debug!(model = %request.model, "OpenAI streaming chat completion");
 
+        let request = self.fit_images(request);
         let mut body = self.build_request_body(&request);
         body["stream"] = serde_json::json!(true);
 
@@ -354,11 +385,12 @@ impl LlmProvider for OpenAiProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body: Value = resp.json().await.unwrap_or_default();
-            let msg = err_body["error"]["message"]
-                .as_str()
-                .unwrap_or("unknown error");
-            return Err(crate::error::api_error("OpenAI", status, msg));
+            let text = resp.text().await.unwrap_or_default();
+            return Err(crate::error::api_error(
+                "OpenAI",
+                status,
+                error_message(status, &text),
+            ));
         }
 
         // チャンク境界を跨いでバッファし、完全な行ごとに1イベントとして処理する。
@@ -395,9 +427,42 @@ impl LlmProvider for OpenAiProvider {
     }
 }
 
+/// D-1162: the message of an error response: the JSON `error.message` when there is one, else
+/// what the status means (a 413 says the request was too large) and the start of the body.
+fn error_message(status: reqwest::StatusCode, body: &str) -> String {
+    if let Ok(json) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = json["error"]["message"].as_str() {
+            return msg.to_string();
+        }
+    }
+    let what = if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        "request too large for the endpoint (images or conversation)"
+    } else {
+        status.canonical_reason().unwrap_or("error response")
+    };
+    let head: String = body.chars().take(200).collect();
+    if head.trim().is_empty() {
+        what.to_string()
+    } else {
+        format!("{what}: {}", head.trim())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_message_reads_json_and_plain_bodies() {
+        use reqwest::StatusCode;
+        let json = r#"{"error":{"message":"bad param"}}"#;
+        assert_eq!(error_message(StatusCode::BAD_REQUEST, json), "bad param");
+        let html = "PayloadTooLargeError: request entity too large";
+        let msg = error_message(StatusCode::PAYLOAD_TOO_LARGE, html);
+        assert!(msg.starts_with("request too large"), "{msg}");
+        assert!(msg.contains("PayloadTooLargeError"), "{msg}");
+        assert_eq!(error_message(StatusCode::BAD_GATEWAY, ""), "Bad Gateway");
+    }
 
     #[test]
     fn test_is_reasoning_model() {

@@ -59,6 +59,9 @@ api_key = "dummy"
 base_url = "http://localhost:8765/v1"
 organization = ""
 # reasoning_effort = "medium"   # GPT-5系/oシリーズ利用時の推論強度（任意）
+# 1 回の呼び出しに載せる画像の合計の上限（MB）。超えた分は古い画像から外す（最新の分は残す）。
+# 0 で無制限。既定 24（hermit-shell の受け付け上限 32MB に会話の分の余裕を残す）。
+# max_request_image_mb = 24
 
 # Anthropic設定
 [llm.providers.anthropic]

@@ -55,6 +55,9 @@ pub fn build_llm_router(config: &LlmConfig) -> Result<LlmRouter> {
                         p = p.with_reasoning_effort(&pconfig.reasoning_effort);
                     }
                     p = p.with_anthropic_cache_control(pconfig.anthropic_cache_control);
+                    p = p.with_max_request_image_bytes(
+                        pconfig.max_request_image_mb.saturating_mul(1024 * 1024),
+                    );
                     Some(Arc::new(p))
                 }
             }

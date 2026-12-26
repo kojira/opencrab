@@ -5,6 +5,7 @@ pub mod chatgpt;
 pub mod codex;
 pub mod cursor;
 pub mod google;
+pub mod image_budget;
 mod image_data;
 pub mod llamacpp;
 pub mod ollama;

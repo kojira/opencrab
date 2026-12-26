@@ -397,3 +397,22 @@
         assert_eq!(tuned.low_digit_min_entropy_bits, 3.8);
         assert!(cfg.providers["off"].repetition_guard.to_guard().is_none());
     }
+
+    /// D-1162: the request image limit defaults to 24MB and is set per endpoint (0 = no limit).
+    #[test]
+    fn max_request_image_mb_defaults_and_overrides() {
+        let cfg: LlmConfig = toml::from_str(
+            r#"
+            [providers.plain]
+            type = "openai"
+            api_key = "k"
+            [providers.unlimited]
+            type = "openai"
+            api_key = "k"
+            max_request_image_mb = 0
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.providers["plain"].max_request_image_mb, 24);
+        assert_eq!(cfg.providers["unlimited"].max_request_image_mb, 0);
+    }
