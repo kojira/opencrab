@@ -77,6 +77,43 @@
         );
     }
 
+    /// D-1166: 長い複数行テキストの値は生の行で後ろへ出し、どの行も ws_read の 1 行上限に収まる。
+    #[test]
+    fn render_long_multiline_value_as_text_section() {
+        let notes: String = (0..50)
+            .map(|i| format!("post {i}\n{}\nnote1abc{i}\n", "あ".repeat(80)))
+            .collect();
+        let env = serde_json::json!({
+            "success": true,
+            "data": {"notes": notes, "next_cursor": "1", "images": ["https://x/a.jpg"]},
+            "error": null
+        })
+        .to_string();
+        let (body, fmt) = render_offload_body(&env);
+        assert_eq!(fmt, OffloadFormat::Text);
+        assert!(body.contains("<text: see section `data.notes` below>"));
+        assert!(body.contains("\n--- data.notes ---\n"));
+        assert!(body.contains(&notes), "本文が生の行で全部入っていない");
+        assert!(!body.contains("\\n"), "改行がエスケープのまま残っている");
+        assert!(body.lines().all(|l| l.chars().count() < 2_000));
+        assert!(body.contains("\"next_cursor\": \"1\""), "他の値は JSON のまま");
+    }
+
+    /// D-1166: 短い複数行の値や配列の中の値の扱い。短いものは pretty JSON のまま。
+    #[test]
+    fn render_short_multiline_value_stays_json() {
+        let env = r#"{"success":true,"data":{"items":[{"message":"a\nb"}]},"error":null}"#;
+        let (body, fmt) = render_offload_body(env);
+        assert_eq!(fmt, OffloadFormat::Json);
+        assert!(!body.contains("--- "));
+        let long = format!("{}\n{}", "x".repeat(600), "y".repeat(600));
+        let env = serde_json::json!({"data": {"items": [{"m": "s"}, {"m": long}]}}).to_string();
+        let (body, fmt) = render_offload_body(&env);
+        assert_eq!(fmt, OffloadFormat::Text);
+        assert!(body.contains("\n--- data.items[1].m ---\n"));
+        assert!(body.contains(&long));
+    }
+
     /// (c): parse 失敗は生バイト verbatim（借用のまま＝再割り当てしない）。
     /// #624: JSON ではないので .txt（`jq` を誘導しない）。
     #[test]
