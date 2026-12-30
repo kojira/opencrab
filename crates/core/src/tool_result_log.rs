@@ -245,11 +245,80 @@ fn render_offload_body(result_json: &str) -> (std::borrow::Cow<'_, str>, Offload
             OffloadFormat::Text,
         );
     }
+    // (d) D-1166: 長い複数行テキストを持つ JSON は、そのテキストを生の行で後ろへ出す。
+    if let Some(text) = render_with_text_sections(&value) {
+        return (std::borrow::Cow::Owned(text), OffloadFormat::Text);
+    }
     // (b) それ以外の JSON は pretty。失敗したら原文（起こり得ないが安全側）。
     match serde_json::to_string_pretty(&value) {
         Ok(pretty) => (std::borrow::Cow::Owned(pretty), OffloadFormat::Json),
         // pretty 化に失敗した原文は元々 valid JSON（from_str が通っている）なので .json。
         Err(_) => (std::borrow::Cow::Borrowed(result_json), OffloadFormat::Json),
+    }
+}
+
+/// 退避本文で「生の行へ出す」文字列の長さの下限（D-1166）。`ws_read` が 1 行を切る長さ
+/// （`crates/actions/src/workspace.rs` の `WS_READ_MAX_LINE_CHARS` = 2,000 文字）の半分。
+///
+/// pretty JSON でも文字列値の中の改行は `\n` のまま 1 行に残る。タイムラインの本文のような
+/// 長い複数行テキストが 1 つの値に入っていると、その行が数万文字になり、`ws_read` は先頭
+/// 2,000 文字で切るので残りを読めなかった（本番: 50 件取得して読めたのは 8 件ほど）。
+/// エスケープとキー・字下げで 1 行は値より長くなるので、余裕を見て半分から生の行へ出す。
+/// 短い値は pretty JSON のまま残す（`jq` で読めるほうが便利）。
+const OFFLOAD_TEXT_SECTION_MIN_CHARS: usize = 1_000;
+
+/// 長い複数行の文字列値を本文から抜き出し、JSON の後ろへ生の行で並べた本文を作る（D-1166）。
+///
+/// 抜いた値の場所には `<text: see section `path` below>` を置き、後ろに
+/// `--- path ---` の見出しと本文を書く。対象が無ければ `None`（従来どおり pretty JSON）。
+fn render_with_text_sections(value: &serde_json::Value) -> Option<String> {
+    let mut value = value.clone();
+    let mut sections = Vec::new();
+    extract_text_sections(&mut value, String::new(), &mut sections);
+    if sections.is_empty() {
+        return None;
+    }
+    let mut out = serde_json::to_string_pretty(&value).ok()?;
+    for (path, text) in sections {
+        out.push_str("\n\n--- ");
+        out.push_str(&path);
+        out.push_str(" ---\n");
+        out.push_str(&text);
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
+fn extract_text_sections(
+    value: &mut serde_json::Value,
+    path: String,
+    out: &mut Vec<(String, String)>,
+) {
+    match value {
+        serde_json::Value::String(s)
+            if s.contains('\n') && s.chars().count() >= OFFLOAD_TEXT_SECTION_MIN_CHARS =>
+        {
+            let text = std::mem::replace(s, format!("<text: see section `{path}` below>"));
+            out.push((path, text));
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                extract_text_sections(v, p, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, v) in items.iter_mut().enumerate() {
+                extract_text_sections(v, format!("{path}[{i}]"), out);
+            }
+        }
+        _ => {}
     }
 }
 
