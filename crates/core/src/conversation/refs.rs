@@ -156,8 +156,12 @@ impl ConversationRefs {
         let Some(name) = name.filter(|name| !name.is_empty()) else {
             return identity;
         };
-        let safe =
-            crate::injection::sanitize_embedded_field(name, 100).replace(['[', ']', '|'], "＿");
+        let name = crate::injection::sanitize_embedded_field(name, 100);
+        // D-1201: judged on the text that would be shown (after truncation), before `|` is replaced.
+        if super::owner_lookalike::reads_as_owner_mark(&name) {
+            return identity;
+        }
+        let safe = name.replace(['[', ']', '|'], "＿");
         if safe.is_empty() {
             identity
         } else {

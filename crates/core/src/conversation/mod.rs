@@ -9,6 +9,7 @@
 mod assembly;
 mod format;
 mod legacy_budget_fit;
+mod owner_lookalike;
 mod past_summary;
 mod refs;
 mod retain;
