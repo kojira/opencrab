@@ -65,6 +65,7 @@ Serenity Messageだけから表示ラベルを決定する。優先順位は次�
 - label欠落・旧ログは従来どおり`[u4]`
 - agent自身の既存表示名規則は変更しない
 - labelは`sanitize_embedded_field`で制御文字除去・文字数制限を行い、構造文字`[`, `]`, `|`を安全な表示へ置換する
+- labelの全体、または`|`や`[` `]`（似た文字を含む）で区切った一部が`owner`と読めるときは、labelを出さず`uN`だけにする（オーナーなら`uN|owner`）。`owner`を一部に含むだけのlabelは出す（D-1201）
 - 同じIDが後に改名しても、各発話は受信時labelを保持する。identityは常に同じ`uN`なので別人へ分裂しない
 
 ### Live turn
